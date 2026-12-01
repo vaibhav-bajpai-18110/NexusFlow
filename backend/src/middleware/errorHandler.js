@@ -16,10 +16,15 @@ export function errorHandler(err, _req, res, _next) {
   let message = err.message || 'Internal Server Error';
   let details = err.details ?? undefined;
 
-  // 1. Normalize malformed JSON payload errors raised by express.json()
+  // 1. Normalize malformed JSON or oversized payload errors raised by express.json()
   if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && statusCode === 400)) {
     statusCode = 400;
     message = 'Invalid JSON payload';
+  }
+
+  if (err.type === 'entity.too.large' || statusCode === 413) {
+    statusCode = 413;
+    message = 'Request payload exceeds maximum allowed size';
   }
 
   // 2. Handle URI decoding errors (e.g., malformed URL params)
@@ -51,6 +56,17 @@ export function errorHandler(err, _req, res, _next) {
     statusCode = 400;
     message = `Invalid format for field '${err.path}'`;
     details = [{ field: err.path, message: `Cannot cast value to ${err.kind}` }];
+  }
+
+  // 6. Handle MongoDB connectivity / timeout errors
+  if (
+    err.name === 'MongoNetworkError' ||
+    err.name === 'MongoServerSelectionError' ||
+    err.name === 'MongooseServerSelectionError' ||
+    err.name === 'MongoTimeoutError'
+  ) {
+    statusCode = 503;
+    message = 'Database service temporarily unavailable';
   }
 
   if (statusCode >= 500 && !env.isTest) {

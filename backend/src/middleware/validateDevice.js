@@ -7,6 +7,57 @@ function isPlainObject(val) {
   return val !== null && typeof val === 'object' && !Array.isArray(val);
 }
 
+function validateDeviceNameField(name, errors) {
+  if (typeof name !== 'string') {
+    errors.push({ field: 'name', message: 'name must be a string' });
+  } else if (name.trim().length === 0) {
+    errors.push({ field: 'name', message: 'name cannot be empty' });
+  } else if (name.trim().length < 2) {
+    errors.push({ field: 'name', message: 'name must be at least 2 characters long' });
+  } else if (name.trim().length > 100) {
+    errors.push({ field: 'name', message: 'name cannot exceed 100 characters' });
+  }
+}
+
+function validateDeviceLocationField(location, errors) {
+  if (typeof location === 'string') {
+    if (location.trim().length > 150) {
+      errors.push({ field: 'location', message: 'location cannot exceed 150 characters' });
+    }
+    return;
+  }
+
+  if (isPlainObject(location)) {
+    if (location.latitude !== undefined) {
+      if (typeof location.latitude !== 'number' || location.latitude < -90 || location.latitude > 90) {
+        errors.push({
+          field: 'location.latitude',
+          message: 'location.latitude must be a number between -90 and 90',
+        });
+      }
+    }
+    if (location.longitude !== undefined) {
+      if (typeof location.longitude !== 'number' || location.longitude < -180 || location.longitude > 180) {
+        errors.push({
+          field: 'location.longitude',
+          message: 'location.longitude must be a number between -180 and 180',
+        });
+      }
+    }
+    if (location.label !== undefined) {
+      if (typeof location.label !== 'string' || location.label.trim().length > 150) {
+        errors.push({
+          field: 'location.label',
+          message: 'location.label must be a string up to 150 characters',
+        });
+      }
+    }
+    return;
+  }
+
+  errors.push({ field: 'location', message: 'location must be a string or a valid location object' });
+}
+
 /**
  * Validates request payload for registering a new device.
  */
@@ -49,13 +100,7 @@ export function validateCreateDevice(req, _res, next) {
 
   // 2. name validation
   if (body.name !== undefined && body.name !== null) {
-    if (typeof body.name !== 'string') {
-      errors.push({ field: 'name', message: 'name must be a string' });
-    } else if (body.name.trim().length === 0) {
-      errors.push({ field: 'name', message: 'name cannot be empty' });
-    } else if (body.name.trim().length > 100) {
-      errors.push({ field: 'name', message: 'name cannot exceed 100 characters' });
-    }
+    validateDeviceNameField(body.name, errors);
   }
 
   // 3. status validation
@@ -86,13 +131,9 @@ export function validateCreateDevice(req, _res, next) {
     }
   }
 
-  // 6. location validation
+  // 6. location validation (string or structured coordinates object)
   if (body.location !== undefined && body.location !== null) {
-    if (typeof body.location !== 'string') {
-      errors.push({ field: 'location', message: 'location must be a string' });
-    } else if (body.location.trim().length > 150) {
-      errors.push({ field: 'location', message: 'location cannot exceed 150 characters' });
-    }
+    validateDeviceLocationField(body.location, errors);
   }
 
   // 7. description validation
@@ -161,13 +202,7 @@ export function validateUpdateDevice(req, _res, next) {
   }
 
   if (body.name !== undefined) {
-    if (typeof body.name !== 'string') {
-      errors.push({ field: 'name', message: 'name must be a string' });
-    } else if (body.name.trim().length === 0) {
-      errors.push({ field: 'name', message: 'name cannot be empty' });
-    } else if (body.name.trim().length > 100) {
-      errors.push({ field: 'name', message: 'name cannot exceed 100 characters' });
-    }
+    validateDeviceNameField(body.name, errors);
   }
 
   if (body.status !== undefined) {
@@ -195,12 +230,8 @@ export function validateUpdateDevice(req, _res, next) {
     }
   }
 
-  if (body.location !== undefined) {
-    if (typeof body.location !== 'string') {
-      errors.push({ field: 'location', message: 'location must be a string' });
-    } else if (body.location.trim().length > 150) {
-      errors.push({ field: 'location', message: 'location cannot exceed 150 characters' });
-    }
+  if (body.location !== undefined && body.location !== null) {
+    validateDeviceLocationField(body.location, errors);
   }
 
   if (body.description !== undefined) {

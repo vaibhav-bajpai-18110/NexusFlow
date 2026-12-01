@@ -1,30 +1,40 @@
-import { deviceService } from '../services/device.service.js';
-import { telemetryService } from '../services/telemetry.service.js';
+import {
+  getDeviceById,
+  getLatestTelemetryFromDB,
+  getTelemetryHistoryFromDB,
+  getTelemetryStatsFromDB,
+  saveTelemetry,
+  saveTelemetryBatch,
+} from '../services/persistence.service.js';
 import { AppError } from '../utils/AppError.js';
 
 /**
  * Ingest single or batch telemetry data.
- * POST /api/telemetry or POST /api/telemetry/ingest
+ * POST /api/telemetry, POST /api/telemetry/ingest, POST /api/telemetry/batch
  */
-export function ingestTelemetry(req, res) {
-  if (req.isBatchTelemetry) {
-    const records = telemetryService.ingestBatch(req.validatedTelemetry);
+export async function ingestTelemetry(req, res, next) {
+  try {
+    if (req.isBatchTelemetry) {
+      const records = await saveTelemetryBatch(req.validatedTelemetry);
+      return res.status(201).json({
+        success: true,
+        status: 'success',
+        message: 'Batch telemetry data ingested successfully',
+        count: records.length,
+        data: records,
+      });
+    }
+
+    const record = await saveTelemetry(req.validatedTelemetry);
     return res.status(201).json({
       success: true,
       status: 'success',
-      message: 'Batch telemetry data ingested successfully',
-      count: records.length,
-      data: records,
+      message: 'Telemetry data ingested successfully',
+      data: record,
     });
+  } catch (err) {
+    return next(err);
   }
-
-  const record = telemetryService.ingest(req.validatedTelemetry);
-  return res.status(201).json({
-    success: true,
-    status: 'success',
-    message: 'Telemetry data ingested successfully',
-    data: record,
-  });
 }
 
 /**
@@ -33,43 +43,47 @@ export function ingestTelemetry(req, res) {
  * GET /api/telemetry/:deviceId
  * Supports: deviceId, startDate/from, endDate/to, metric, sort, limit, page.
  */
-export function getTelemetry(req, res, next) {
-  const deviceId =
-    req.normalizedDeviceId ||
-    (req.params.deviceId ? req.params.deviceId.trim().toUpperCase() : null) ||
-    (req.query.deviceId ? req.query.deviceId.trim().toUpperCase() : null);
+export async function getTelemetry(req, res, next) {
+  try {
+    const deviceId =
+      req.normalizedDeviceId ||
+      (req.params.deviceId ? req.params.deviceId.trim().toUpperCase() : null) ||
+      (req.query.deviceId ? req.query.deviceId.trim().toUpperCase() : null);
 
-  if (deviceId) {
-    const device = deviceService.getById(deviceId);
-    if (!device) {
-      return next(new AppError(`Device with ID "${deviceId}" not found`, 404));
+    if (deviceId) {
+      const device = await getDeviceById(deviceId);
+      if (!device) {
+        return next(new AppError(`Device with ID "${deviceId}" not found`, 404));
+      }
     }
+
+    const options = {
+      deviceId,
+      startDate: req.validatedStartDate,
+      endDate: req.validatedEndDate,
+      metric: req.validatedMetric,
+      sort: req.validatedSort,
+      limit: req.validatedLimit,
+      page: req.validatedPage,
+    };
+
+    const result = await getTelemetryHistoryFromDB(options);
+
+    return res.status(200).json({
+      success: true,
+      status: 'ok',
+      count: result.records.length,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+      data: result.records,
+    });
+  } catch (err) {
+    return next(err);
   }
-
-  const options = {
-    deviceId,
-    startDate: req.validatedStartDate,
-    endDate: req.validatedEndDate,
-    metric: req.validatedMetric,
-    sort: req.validatedSort,
-    limit: req.validatedLimit,
-    page: req.validatedPage,
-  };
-
-  const result = telemetryService.getHistory(options);
-
-  return res.status(200).json({
-    success: true,
-    status: 'ok',
-    count: result.records.length,
-    pagination: {
-      total: result.total,
-      page: result.page,
-      limit: result.limit,
-      totalPages: result.totalPages,
-    },
-    data: result.records,
-  });
 }
 
 /**
@@ -78,35 +92,39 @@ export function getTelemetry(req, res, next) {
  * GET /api/telemetry/devices/:deviceId/latest
  * GET /api/telemetry/:deviceId/latest
  */
-export function getLatestTelemetry(req, res, next) {
-  const rawDeviceId = req.params.deviceId || req.query.deviceId;
-  const deviceId = rawDeviceId ? rawDeviceId.trim().toUpperCase() : null;
+export async function getLatestTelemetry(req, res, next) {
+  try {
+    const rawDeviceId = req.params.deviceId || req.query.deviceId;
+    const deviceId = rawDeviceId ? rawDeviceId.trim().toUpperCase() : null;
 
-  if (deviceId) {
-    const device = deviceService.getById(deviceId);
-    if (!device) {
-      return next(new AppError(`Device with ID "${deviceId}" not found`, 404));
+    if (deviceId) {
+      const device = await getDeviceById(deviceId);
+      if (!device) {
+        return next(new AppError(`Device with ID "${deviceId}" not found`, 404));
+      }
+
+      const data = await getLatestTelemetryFromDB(deviceId);
+      if (!data) {
+        return next(new AppError(`No telemetry found for device "${deviceId}"`, 404));
+      }
+
+      return res.status(200).json({
+        success: true,
+        status: 'ok',
+        data,
+      });
     }
 
-    const data = telemetryService.getLatest(deviceId);
-    if (!data) {
-      return next(new AppError(`No telemetry found for device "${deviceId}"`, 404));
-    }
-
+    const allLatest = await getLatestTelemetryFromDB();
     return res.status(200).json({
       success: true,
       status: 'ok',
-      data,
+      count: allLatest.length,
+      data: allLatest,
     });
+  } catch (err) {
+    return next(err);
   }
-
-  const allLatest = telemetryService.getLatest();
-  return res.status(200).json({
-    success: true,
-    status: 'ok',
-    count: allLatest.length,
-    data: allLatest,
-  });
 }
 
 /**
@@ -122,12 +140,16 @@ export function getTelemetryHistory(req, res, next) {
  * Get runtime telemetry ingestion statistics.
  * GET /api/telemetry/stats
  */
-export function getTelemetryStats(_req, res) {
-  const stats = telemetryService.getStats();
+export async function getTelemetryStats(_req, res, next) {
+  try {
+    const stats = await getTelemetryStatsFromDB();
 
-  return res.status(200).json({
-    success: true,
-    status: 'ok',
-    data: stats,
-  });
+    return res.status(200).json({
+      success: true,
+      status: 'ok',
+      data: stats,
+    });
+  } catch (err) {
+    return next(err);
+  }
 }

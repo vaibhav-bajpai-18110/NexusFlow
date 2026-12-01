@@ -473,4 +473,46 @@ describe('Device Registry API (/api/devices)', () => {
       assert.equal(typeof backendRoutes.default, 'function');
     });
   });
+
+  describe('Additional Device Validation & Error Handling (Task 13)', () => {
+    it('returns 400 when name is shorter than 2 characters', async () => {
+      const response = await client('/api/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'SHORT_NAME_01', name: 'A' }),
+      });
+
+      const body = await response.json();
+      assert.equal(response.status, 400);
+      const error = body.details.find((d) => d.field === 'name');
+      assert.ok(error);
+      assert.match(error.message, /at least 2 characters/);
+    });
+
+    it('accepts structured location object and validates coordinate bounds', async () => {
+      const validResponse = await client('/api/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'GEO_SENSOR_01',
+          name: 'Geo Sensor 01',
+          location: { latitude: 28.6139, longitude: 77.209, label: 'Delhi Plant' },
+        }),
+      });
+      assert.equal(validResponse.status, 201);
+
+      const invalidResponse = await client('/api/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'GEO_SENSOR_02',
+          name: 'Geo Sensor 02',
+          location: { latitude: 150, longitude: 77.209 },
+        }),
+      });
+      const invalidBody = await invalidResponse.json();
+      assert.equal(invalidResponse.status, 400);
+      assert.ok(invalidBody.details.some((d) => d.field === 'location.latitude'));
+    });
+  });
 });

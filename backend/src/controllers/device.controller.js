@@ -1,8 +1,8 @@
-import { deviceService } from '../services/device.service.js';
 import {
   deleteDeviceFromDB,
   getAllDevices,
   getDeviceById,
+  getDeviceStatsFromDB,
   saveDevice,
   updateDeviceInDB,
 } from '../services/persistence.service.js';
@@ -124,12 +124,16 @@ export async function deleteDevice(req, res, next) {
  * Get device registry statistics (online, offline, total, by type).
  * GET /api/devices/stats
  */
-export function getDeviceStats(_req, res) {
-  const stats = deviceService.getStats();
+export async function getDeviceStats(_req, res, next) {
+  try {
+    const stats = await getDeviceStatsFromDB();
 
-  return res.status(200).json({
-    success: true,
-    status: 'ok',
-    data: stats,
-  });
+    return res.status(200).json({
+      success: true,
+      status: 'ok',
+      data: stats,
+    });
+  } catch (err) {
+    return next(err);
+  }
 }

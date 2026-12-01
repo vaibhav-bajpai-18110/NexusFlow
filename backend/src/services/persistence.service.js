@@ -8,6 +8,93 @@ import { telemetryService } from './telemetry.service.js';
 
 const pendingWrites = new Set();
 const writeErrors = [];
+const persistedTelemetryRecords = new WeakSet();
+const persistedDeviceRecords = new WeakSet();
+let listenersInitialized = false;
+
+/**
+ * Escapes special regular expression characters from user-supplied query text.
+ * @param {string} value
+ * @returns {string}
+ */
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Converts a Mongoose Telemetry document into a normalized API telemetry record.
+ * @param {object} doc
+ * @returns {object}
+ */
+export function toTelemetryRecord(doc) {
+  const timestamp = doc.timestamp ? new Date(doc.timestamp).toISOString() : new Date().toISOString();
+  const receivedAt = doc.receivedAt ? new Date(doc.receivedAt).toISOString() : timestamp;
+  const metrics =
+    doc.metrics && typeof doc.metrics === 'object' && Object.keys(doc.metrics).length > 0
+      ? { ...doc.metrics }
+      : doc.metric && doc.value !== null && doc.value !== undefined
+        ? { [doc.metric]: doc.value }
+        : {};
+
+  return {
+    deviceId: doc.deviceId,
+    sensorId: doc.sensorId || null,
+    timestamp,
+    metric: doc.metric || Object.keys(metrics)[0] || null,
+    value: doc.value ?? (Object.keys(metrics).length > 0 ? metrics[Object.keys(metrics)[0]] : null),
+    unit: doc.unit || '',
+    metrics,
+    ...metrics,
+    receivedAt,
+    ingestedAt: receivedAt,
+    metadata: doc.metadata || {},
+  };
+}
+
+/**
+ * Converts an incoming telemetry record into a Mongoose Telemetry document payload.
+ * @param {object} record
+ * @returns {object}
+ */
+export function toTelemetryDocument(record) {
+  const metrics = record.metrics && typeof record.metrics === 'object' ? { ...record.metrics } : {};
+  const metricKeys = Object.keys(metrics);
+  const primaryMetric = record.metric || metricKeys[0] || null;
+  const primaryValue =
+    record.value !== undefined && record.value !== null
+      ? Number(record.value)
+      : primaryMetric && metrics[primaryMetric] !== undefined
+        ? Number(metrics[primaryMetric])
+        : null;
+
+  return {
+    deviceId: record.deviceId,
+    sensorId: record.sensorId || null,
+    timestamp: new Date(record.timestamp || Date.now()),
+    metric: primaryMetric,
+    value: primaryValue,
+    unit: record.unit || '',
+    metrics,
+    receivedAt: new Date(record.receivedAt || record.ingestedAt || Date.now()),
+    metadata: record.metadata || {},
+  };
+}
+
+/**
+ * Builds a latest telemetry snapshot payload from a telemetry record.
+ * @param {object} record
+ * @returns {object}
+ */
+function toLatestSnapshot(record) {
+  return {
+    deviceId: record.deviceId,
+    status: 'online',
+    lastSeen: record.receivedAt || record.ingestedAt,
+    lastTimestamp: record.timestamp,
+    metrics: record.metrics || {},
+    ...(record.metrics || {}),
+  };
+}
 
 /**
  * Schedules an asynchronous database write operation without blocking caller.
@@ -106,7 +193,10 @@ export async function initializePersistence() {
     savedDeviceIds.add(key);
   }
 
-  const saveDevice = (record) => {
+  const saveDeviceListener = (record) => {
+    if (persistedDeviceRecords.has(record)) {
+      return;
+    }
     scheduleWrite(() =>
       Device.findOneAndUpdate(
         { deviceId: record.deviceId },
@@ -116,19 +206,24 @@ export async function initializePersistence() {
     );
   };
 
-  deviceService.on('deviceCreated', saveDevice);
-  deviceService.on('deviceUpdated', saveDevice);
-  deviceService.on('deviceDiscovered', saveDevice);
-  deviceService.on('deviceTelemetryUpdated', saveDevice);
+  if (!listenersInitialized) {
+    deviceService.on('deviceCreated', saveDeviceListener);
+    deviceService.on('deviceUpdated', saveDeviceListener);
+    deviceService.on('deviceDiscovered', saveDeviceListener);
+    deviceService.on('deviceTelemetryUpdated', saveDeviceListener);
 
-  deviceService.on('deviceDeleted', (record) => {
-    scheduleWrite(() => Device.deleteOne({ deviceId: record.deviceId }));
-  });
+    deviceService.on('deviceDeleted', (record) => {
+      if (persistedDeviceRecords.has(record)) {
+        return;
+      }
+      scheduleWrite(() => Device.deleteOne({ deviceId: record.deviceId }));
+    });
+  }
 
   // Seed default demo devices in MongoDB if not already present
   for (const record of deviceService.devices.values()) {
     if (!savedDeviceIds.has(record.deviceId.toUpperCase())) {
-      saveDevice(record);
+      saveDeviceListener(record);
     }
   }
 
@@ -139,67 +234,24 @@ export async function initializePersistence() {
     .lean();
 
   if (savedTelemetry.length > 0) {
-    telemetryService.history = savedTelemetry.reverse().map((doc) => ({
-      deviceId: doc.deviceId,
-      sensorId: doc.sensorId || null,
-      timestamp: new Date(doc.timestamp).toISOString(),
-      metric: doc.metric || null,
-      value: doc.value ?? null,
-      unit: doc.unit || '',
-      metrics:
-        doc.metrics && Object.keys(doc.metrics).length > 0
-          ? doc.metrics
-          : doc.metric && doc.value !== null
-            ? { [doc.metric]: doc.value }
-            : {},
-      receivedAt: doc.receivedAt
-        ? new Date(doc.receivedAt).toISOString()
-        : new Date(doc.timestamp).toISOString(),
-      ingestedAt: doc.receivedAt
-        ? new Date(doc.receivedAt).toISOString()
-        : new Date(doc.timestamp).toISOString(),
-      metadata: doc.metadata || {},
-    }));
+    telemetryService.history = savedTelemetry.reverse().map(toTelemetryRecord);
 
     telemetryService.latestByDevice.clear();
     for (const record of telemetryService.history) {
-      telemetryService.latestByDevice.set(record.deviceId, {
-        deviceId: record.deviceId,
-        status: 'online',
-        lastSeen: record.receivedAt || record.ingestedAt,
-        lastTimestamp: record.timestamp,
-        metrics: record.metrics,
-        ...record.metrics,
-      });
+      const deviceKey = record.deviceId.toString().toUpperCase().trim();
+      telemetryService.latestByDevice.set(deviceKey, toLatestSnapshot(record));
     }
     telemetryService.totalEventsReceived = telemetryService.history.length;
   }
 
-  telemetryService.on('telemetry', (record) => {
-    scheduleWrite(() =>
-      Telemetry.create({
-        deviceId: record.deviceId,
-        sensorId: record.sensorId || null,
-        timestamp: new Date(record.timestamp || Date.now()),
-        metric:
-          record.metric ||
-          (record.metrics && Object.keys(record.metrics).length > 0
-            ? Object.keys(record.metrics)[0]
-            : null) ||
-          null,
-        value:
-          record.value !== undefined
-            ? record.value
-            : record.metrics && Object.keys(record.metrics).length > 0
-              ? record.metrics[Object.keys(record.metrics)[0]]
-              : null,
-        unit: record.unit || '',
-        metrics: record.metrics || {},
-        receivedAt: new Date(record.receivedAt || record.ingestedAt || Date.now()),
-        metadata: record.metadata || {},
-      })
-    );
-  });
+  if (!listenersInitialized) {
+    telemetryService.on('telemetry', (record, options = {}) => {
+      if (options.skipPersistence || persistedTelemetryRecords.has(record)) {
+        return;
+      }
+      scheduleWrite(() => Telemetry.create(toTelemetryDocument(record)));
+    });
+  }
 
   // 3. Synchronize Rules
   const savedRules = await Rule.find().lean();
@@ -221,11 +273,14 @@ export async function initializePersistence() {
     );
   };
 
-  ruleService.on('ruleCreated', saveRule);
-  ruleService.on('ruleUpdated', saveRule);
-  ruleService.on('ruleDeleted', (rule) => {
-    scheduleWrite(() => Rule.deleteOne({ ruleId: rule.ruleId }));
-  });
+  if (!listenersInitialized) {
+    ruleService.on('ruleCreated', saveRule);
+    ruleService.on('ruleUpdated', saveRule);
+    ruleService.on('ruleDeleted', (rule) => {
+      scheduleWrite(() => Rule.deleteOne({ ruleId: rule.ruleId }));
+    });
+    listenersInitialized = true;
+  }
 
   await flushPersistence();
 
@@ -242,29 +297,158 @@ export async function initializePersistence() {
  */
 export async function saveTelemetry(telemetryData) {
   if (isDatabaseConnected()) {
-    const doc = await Telemetry.create(telemetryData);
-    const normalized = {
-      deviceId: doc.deviceId,
-      sensorId: doc.sensorId || null,
-      timestamp: new Date(doc.timestamp).toISOString(),
-      metric: doc.metric || null,
-      value: doc.value ?? null,
-      unit: doc.unit || '',
-      metrics:
-        doc.metrics && Object.keys(doc.metrics).length > 0
-          ? doc.metrics
-          : doc.metric && doc.value !== null
-            ? { [doc.metric]: doc.value }
-            : {},
-      receivedAt: doc.receivedAt
-        ? new Date(doc.receivedAt).toISOString()
-        : new Date().toISOString(),
-      metadata: doc.metadata || {},
-    };
-    telemetryService.ingest(normalized);
-    return doc;
+    const doc = await Telemetry.create(toTelemetryDocument(telemetryData));
+    const normalized = toTelemetryRecord(doc);
+    persistedTelemetryRecords.add(normalized);
+    return telemetryService.ingest(normalized, { skipPersistence: true });
   }
   return telemetryService.ingest(telemetryData);
+}
+
+/**
+ * Saves a batch of telemetry records to MongoDB and updates in-memory services.
+ * Fallback to in-memory telemetryService if database is not connected.
+ * @param {Array<object>} telemetryList
+ * @returns {Promise<Array<object>>}
+ */
+export async function saveTelemetryBatch(telemetryList) {
+  if (isDatabaseConnected()) {
+    const docsPayload = telemetryList.map(toTelemetryDocument);
+    const createdDocs = await Telemetry.insertMany(docsPayload, { ordered: true });
+    return createdDocs.map((doc) => {
+      const normalized = toTelemetryRecord(doc);
+      persistedTelemetryRecords.add(normalized);
+      return telemetryService.ingest(normalized, { skipPersistence: true });
+    });
+  }
+  return telemetryService.ingestBatch(telemetryList);
+}
+
+/**
+ * Retrieves telemetry history with filtering, sorting, and pagination from MongoDB.
+ * Fallback to in-memory telemetryService when database is not connected.
+ * @param {object} [options]
+ * @returns {Promise<{total: number, page: number, limit: number, totalPages: number, records: Array<object>}>}
+ */
+export async function getTelemetryHistoryFromDB(options = {}) {
+  if (!isDatabaseConnected()) {
+    return telemetryService.getHistory(options);
+  }
+
+  const {
+    deviceId,
+    startDate,
+    endDate,
+    metric,
+    sort = 'desc',
+    limit = 50,
+    page = 1,
+  } = options;
+
+  const effectiveLimit = Math.min(Math.max(1, Number(limit) || 50), telemetryService.maxHistory);
+  const effectivePage = Math.max(1, Number(page) || 1);
+  const skip = (effectivePage - 1) * effectiveLimit;
+
+  const query = {};
+  if (deviceId) {
+    query.deviceId = new RegExp(`^${escapeRegExp(deviceId.trim())}$`, 'i');
+  }
+  if (startDate || endDate) {
+    query.timestamp = {};
+    if (startDate) query.timestamp.$gte = new Date(startDate);
+    if (endDate) query.timestamp.$lte = new Date(endDate);
+  }
+  if (metric) {
+    const trimmedMetric = metric.trim();
+    query.$or = [
+      { metric: trimmedMetric },
+      { [`metrics.${trimmedMetric}`]: { $exists: true } },
+    ];
+  }
+
+  const sortOrder = sort === 'asc' ? 1 : -1;
+
+  const [docs, total] = await Promise.all([
+    Telemetry.find(query)
+      .sort({ timestamp: sortOrder })
+      .skip(skip)
+      .limit(effectiveLimit)
+      .lean(),
+    Telemetry.countDocuments(query),
+  ]);
+
+  return {
+    total,
+    page: effectivePage,
+    limit: effectiveLimit,
+    totalPages: Math.ceil(total / effectiveLimit) || 1,
+    records: docs.map(toTelemetryRecord),
+  };
+}
+
+/**
+ * Retrieves latest telemetry snapshot for a device or all devices from MongoDB.
+ * Fallback to in-memory telemetryService when database is not connected.
+ * @param {string} [deviceId]
+ * @returns {Promise<object|Array<object>|null>}
+ */
+export async function getLatestTelemetryFromDB(deviceId) {
+  if (!isDatabaseConnected()) {
+    return telemetryService.getLatest(deviceId);
+  }
+
+  if (deviceId) {
+    const doc = await Telemetry.findOne({
+      deviceId: new RegExp(`^${escapeRegExp(deviceId.trim())}$`, 'i'),
+    })
+      .sort({ timestamp: -1 })
+      .lean();
+
+    if (doc) {
+      return toLatestSnapshot(toTelemetryRecord(doc));
+    }
+    return telemetryService.getLatest(deviceId);
+  }
+
+  const docs = await Telemetry.aggregate([
+    { $sort: { timestamp: -1 } },
+    {
+      $group: {
+        _id: { $toUpper: '$deviceId' },
+        doc: { $first: '$$ROOT' },
+      },
+    },
+    { $replaceRoot: { newRoot: '$doc' } },
+  ]);
+
+  if (Array.isArray(docs) && docs.length > 0) {
+    return docs.map((d) => toLatestSnapshot(toTelemetryRecord(d)));
+  }
+
+  return telemetryService.getLatest();
+}
+
+/**
+ * Retrieves operational telemetry stats from MongoDB or in-memory service.
+ * @returns {Promise<object>}
+ */
+export async function getTelemetryStatsFromDB() {
+  if (!isDatabaseConnected()) {
+    return telemetryService.getStats();
+  }
+
+  const [totalStored, distinctDevices] = await Promise.all([
+    Telemetry.countDocuments(),
+    Telemetry.distinct('deviceId'),
+  ]);
+
+  const memStats = telemetryService.getStats();
+  return {
+    totalEventsReceived: Math.max(totalStored, memStats.totalEventsReceived),
+    activeDevicesCount: Math.max(distinctDevices.length, memStats.activeDevicesCount),
+    bufferedHistoryCount: memStats.bufferedHistoryCount,
+    totalPersistedRecords: totalStored,
+  };
 }
 
 /**
@@ -309,6 +493,15 @@ export function isDatabaseConnected() {
   return mongoose.connection.readyState === 1;
 }
 
+function inferDeviceUnit(type = '') {
+  const t = type.toLowerCase();
+  if (t.includes('temp')) return '°C';
+  if (t.includes('pressure')) return 'bar';
+  if (t.includes('vibration')) return 'mm/s';
+  if (t.includes('humidity')) return '%';
+  return '';
+}
+
 /**
  * Saves/registers a device record to MongoDB and syncs in-memory registry.
  * Fallback to in-memory deviceService if database is not connected.
@@ -331,13 +524,22 @@ export async function saveDevice(deviceData) {
       throw err;
     }
 
+    const type = deviceData.type ? deviceData.type.trim() : 'General';
+    const unit =
+      deviceData.unit !== undefined && deviceData.unit !== null && deviceData.unit !== ''
+        ? deviceData.unit.trim()
+        : inferDeviceUnit(type);
+
     const docData = toDeviceDocument({
       ...deviceData,
       deviceId: normalizedId,
+      type,
+      unit,
     });
 
     const created = await Device.create(docData);
     const record = toDeviceRecord(created);
+    persistedDeviceRecords.add(record);
     deviceService.devices.set(normalizedId, record);
     deviceService.emit('deviceCreated', record);
     return record;
@@ -380,10 +582,10 @@ export async function getAllDevices(filter = {}) {
       query.status = filter.status.toLowerCase().trim();
     }
     if (filter.type) {
-      query.deviceType = new RegExp(`^${filter.type.trim()}$`, 'i');
+      query.deviceType = new RegExp(`^${escapeRegExp(filter.type.trim())}$`, 'i');
     }
     if (filter.search) {
-      const q = filter.search.trim();
+      const q = escapeRegExp(filter.search.trim());
       query.$or = [
         { deviceId: new RegExp(q, 'i') },
         { name: new RegExp(q, 'i') },
@@ -433,6 +635,7 @@ export async function updateDeviceInDB(deviceId, updateData) {
     }
 
     const record = toDeviceRecord(doc);
+    persistedDeviceRecords.add(record);
     deviceService.devices.set(normalizedId, record);
     deviceService.emit('deviceUpdated', record);
     return record;
@@ -456,6 +659,7 @@ export async function deleteDeviceFromDB(deviceId) {
       const existing = deviceService.devices.get(normalizedId);
       deviceService.devices.delete(normalizedId);
       if (existing) {
+        persistedDeviceRecords.add(existing);
         deviceService.emit('deviceDeleted', existing);
       }
       return true;
@@ -464,4 +668,30 @@ export async function deleteDeviceFromDB(deviceId) {
   }
 
   return deviceService.delete(deviceId);
+}
+
+/**
+ * Computes device registry stats from MongoDB or in-memory registry.
+ * @returns {Promise<object>}
+ */
+export async function getDeviceStatsFromDB() {
+  if (!isDatabaseConnected()) {
+    return deviceService.getStats();
+  }
+
+  const all = await getAllDevices();
+  const online = all.filter((d) => d.status === 'online').length;
+  const offline = all.filter((d) => d.status === 'offline').length;
+
+  const byType = {};
+  for (const d of all) {
+    byType[d.type] = (byType[d.type] || 0) + 1;
+  }
+
+  return {
+    totalDevices: all.length,
+    devicesOnline: online,
+    devicesOffline: offline,
+    byType,
+  };
 }

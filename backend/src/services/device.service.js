@@ -108,12 +108,15 @@ class DeviceService extends EventEmitter {
 
     if (filter.search) {
       const q = filter.search.toLowerCase().trim();
-      result = result.filter(
-        (d) =>
+      result = result.filter((d) => {
+        const locText =
+          typeof d.location === 'string' ? d.location : d.location?.label || '';
+        return (
           d.deviceId.toLowerCase().includes(q) ||
           d.name.toLowerCase().includes(q) ||
-          (d.location && d.location.toLowerCase().includes(q))
-      );
+          locText.toLowerCase().includes(q)
+        );
+      });
     }
 
     return result;
@@ -159,7 +162,7 @@ class DeviceService extends EventEmitter {
       unit,
       status: deviceData.status ? deviceData.status.toLowerCase().trim() : 'offline',
       lastValue: deviceData.lastValue !== undefined ? deviceData.lastValue : null,
-      location: deviceData.location ? deviceData.location.trim() : '',
+      location: normalizeLocation(deviceData.location),
       description: deviceData.description ? deviceData.description.trim() : '',
       metadata: deviceData.metadata || {},
       lastSeen: null,
@@ -193,7 +196,10 @@ class DeviceService extends EventEmitter {
       type,
       unit,
       status: updateData.status !== undefined ? updateData.status.toLowerCase().trim() : existing.status,
-      location: updateData.location !== undefined ? updateData.location.trim() : existing.location,
+      location:
+        updateData.location !== undefined
+          ? normalizeLocation(updateData.location)
+          : existing.location,
       description:
         updateData.description !== undefined
           ? updateData.description.trim()
@@ -313,6 +319,18 @@ class DeviceService extends EventEmitter {
 function capitalize(str) {
   if (!str) return '';
   return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+function normalizeLocation(loc) {
+  if (!loc) return '';
+  if (typeof loc === 'string') return loc.trim();
+  if (typeof loc === 'object' && !Array.isArray(loc)) {
+    return {
+      ...loc,
+      ...(loc.label !== undefined ? { label: String(loc.label).trim() } : {}),
+    };
+  }
+  return '';
 }
 
 function inferUnit(type) {

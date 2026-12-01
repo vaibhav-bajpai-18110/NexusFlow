@@ -19,9 +19,10 @@ class TelemetryService extends EventEmitter {
   /**
    * Ingests a single validated telemetry event.
    * @param {object} event
+   * @param {object} [options]
    * @returns {object} The ingested record
    */
-  ingest(event) {
+  ingest(event, options = {}) {
     const metrics = { ...(event.metrics || {}) };
     for (const [k, v] of Object.entries(event)) {
       if (typeof v === 'number' && Number.isFinite(v) && k !== 'timestamp' && k !== 'value') {
@@ -34,6 +35,7 @@ class TelemetryService extends EventEmitter {
 
     const record = {
       ...event,
+      timestamp: event.timestamp || new Date().toISOString(),
       metrics,
       ...metrics,
       ingestedAt: new Date().toISOString(),
@@ -45,8 +47,9 @@ class TelemetryService extends EventEmitter {
       this.history.shift();
     }
 
-    // Update device registry cache
-    this.latestByDevice.set(record.deviceId, {
+    // Update device registry cache (case-insensitive key)
+    const deviceKey = record.deviceId.toString().toUpperCase().trim();
+    this.latestByDevice.set(deviceKey, {
       deviceId: record.deviceId,
       status: 'online',
       lastSeen: record.receivedAt || record.ingestedAt,
@@ -79,7 +82,7 @@ class TelemetryService extends EventEmitter {
     }
 
     // Emit event for real-time subscribers (RxJS rule engine, WebSockets)
-    this.emit('telemetry', record);
+    this.emit('telemetry', record, options);
 
     return record;
   }
@@ -87,10 +90,11 @@ class TelemetryService extends EventEmitter {
   /**
    * Ingests an array of validated telemetry events.
    * @param {Array<object>} events
+   * @param {object} [options]
    * @returns {Array<object>} Ingested records
    */
-  ingestBatch(events) {
-    return events.map((event) => this.ingest(event));
+  ingestBatch(events, options = {}) {
+    return events.map((event) => this.ingest(event, options));
   }
 
   /**
@@ -99,7 +103,7 @@ class TelemetryService extends EventEmitter {
    */
   getLatest(deviceId) {
     if (deviceId) {
-      return this.latestByDevice.get(deviceId) || null;
+      return this.latestByDevice.get(deviceId.toString().toUpperCase().trim()) || null;
     }
     return Array.from(this.latestByDevice.values());
   }

@@ -571,4 +571,53 @@ describe('Telemetry Ingestion & Retrieval API (/api/telemetry)', () => {
       assert.equal(typeof routesModule.default, 'function');
     });
   });
+
+  describe('Case-Insensitive Lookup & Strict Payload Validation (Task 13)', () => {
+    it('supports case-insensitive deviceId between ingestion and latest telemetry lookup', async () => {
+      const ingestRes = await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'turbine_001', temperature: 89.4 }),
+      });
+      assert.equal(ingestRes.status, 201);
+
+      const latestRes = await client('/api/telemetry/TURBINE_001/latest');
+      const latestBody = await latestRes.json();
+      assert.equal(latestRes.status, 200);
+      assert.equal(latestBody.data.temperature, 89.4);
+    });
+
+    it('returns 400 when ingested deviceId is shorter than 2 chars or has invalid characters', async () => {
+      const shortRes = await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'X', temperature: 50 }),
+      });
+      const shortBody = await shortRes.json();
+      assert.equal(shortRes.status, 400);
+      assert.ok(shortBody.details.some((d) => d.field === 'deviceId'));
+
+      const badCharRes = await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'bad id!', temperature: 50 }),
+      });
+      const badCharBody = await badCharRes.json();
+      assert.equal(badCharRes.status, 400);
+      assert.ok(badCharBody.details.some((d) => d.field === 'deviceId'));
+    });
+
+    it('returns 400 when nested metrics field is not a JSON object', async () => {
+      const res = await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'TURBINE_001', metrics: 'not-an-object' }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 400);
+      const err = body.details.find((d) => d.field === 'metrics');
+      assert.ok(err);
+      assert.match(err.message, /metrics must be a JSON object/);
+    });
+  });
 });

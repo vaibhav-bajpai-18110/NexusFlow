@@ -1,5 +1,7 @@
 import { AppError } from '../utils/AppError.js';
 
+const DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+
 const RESERVED_KEYS = new Set([
   'deviceid',
   'device_id',
@@ -50,16 +52,29 @@ export function validateSingleTelemetry(item, itemPrefix = '') {
       field: deviceIdField,
       message: 'deviceId must be a string',
     });
-  } else if (rawDeviceId.trim().length === 0) {
-    errors.push({
-      field: deviceIdField,
-      message: 'deviceId cannot be empty',
-    });
-  } else if (rawDeviceId.trim().length > 100) {
-    errors.push({
-      field: deviceIdField,
-      message: 'deviceId cannot exceed 100 characters',
-    });
+  } else {
+    const trimmedDeviceId = rawDeviceId.trim();
+    if (trimmedDeviceId.length === 0) {
+      errors.push({
+        field: deviceIdField,
+        message: 'deviceId cannot be empty',
+      });
+    } else if (trimmedDeviceId.length < 2) {
+      errors.push({
+        field: deviceIdField,
+        message: 'deviceId must be at least 2 characters long',
+      });
+    } else if (trimmedDeviceId.length > 100) {
+      errors.push({
+        field: deviceIdField,
+        message: 'deviceId cannot exceed 100 characters',
+      });
+    } else if (!DEVICE_ID_REGEX.test(trimmedDeviceId)) {
+      errors.push({
+        field: deviceIdField,
+        message: 'deviceId can only contain letters, numbers, hyphens (-), and underscores (_)',
+      });
+    }
   }
 
   // 2. Validate timestamp (optional, defaults to now)
@@ -176,11 +191,22 @@ export function validateSingleTelemetry(item, itemPrefix = '') {
   }
 
   // Nested metrics/readings/data objects if provided
-  const nestedObjects = [item.metrics, item.readings, item.data];
-  for (const nested of nestedObjects) {
-    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-      for (const [key, value] of Object.entries(nested)) {
-        metricCandidates[key] = value;
+  const nestedMap = [
+    ['metrics', item.metrics],
+    ['readings', item.readings],
+    ['data', item.data],
+  ];
+  for (const [fieldName, nested] of nestedMap) {
+    if (nested !== undefined && nested !== null) {
+      if (typeof nested !== 'object' || Array.isArray(nested)) {
+        errors.push({
+          field: itemPrefix ? `${itemPrefix}.${fieldName}` : fieldName,
+          message: `${fieldName} must be a JSON object`,
+        });
+      } else {
+        for (const [key, value] of Object.entries(nested)) {
+          metricCandidates[key] = value;
+        }
       }
     }
   }
