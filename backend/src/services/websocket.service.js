@@ -29,6 +29,7 @@ export class WebSocketService extends EventEmitter {
     this._boundAlertListener = null;
     this._boundDeviceUpdateListener = null;
     this._boundDeviceStatusListener = null;
+    this._boundDeviceDeletedListener = null;
   }
 
   /**
@@ -82,8 +83,50 @@ export class WebSocketService extends EventEmitter {
   _handleConnection(ws, req) {
     ws.isAlive = true;
     ws.subscribedDeviceId = null;
+    ws.subscribedDeviceIds = new Set();
+    ws.subscribedEvents = null;
     ws.connectedAt = new Date().toISOString();
     ws.remoteAddress = req?.socket?.remoteAddress || 'unknown';
+
+    // Support initial URL query subscriptions, e.g. /ws?deviceId=TURBINE_001 or ?deviceIds=A,B
+    if (req?.url) {
+      try {
+        const parsedUrl = new URL(req.url, 'http://localhost');
+        const singleId = parsedUrl.searchParams.get('deviceId');
+        const multiIds = parsedUrl.searchParams.get('deviceIds');
+        const eventsParam = parsedUrl.searchParams.get('events');
+
+        if (singleId && singleId.trim() && singleId.trim() !== '*') {
+          const normalized = singleId.trim().toUpperCase();
+          ws.subscribedDeviceIds.add(normalized);
+          ws.subscribedDeviceId = normalized;
+        }
+        if (multiIds) {
+          for (const id of multiIds.split(',')) {
+            const trimmed = id.trim().toUpperCase();
+            if (trimmed && trimmed !== '*') {
+              ws.subscribedDeviceIds.add(trimmed);
+            }
+          }
+          if (ws.subscribedDeviceIds.size === 1) {
+            ws.subscribedDeviceId = Array.from(ws.subscribedDeviceIds)[0];
+          }
+        }
+        if (eventsParam) {
+          const evSet = new Set(
+            eventsParam
+              .split(',')
+              .map((e) => e.trim())
+              .filter(Boolean)
+          );
+          if (evSet.size > 0) {
+            ws.subscribedEvents = evSet;
+          }
+        }
+      } catch {
+        // Ignore malformed query string safely
+      }
+    }
 
     this.clients.add(ws);
     this.stats.totalConnections += 1;
@@ -112,6 +155,13 @@ export class WebSocketService extends EventEmitter {
       type: 'connection',
       message: 'Connected to NexusFlow Real-Time Telemetry & Rule Engine Stream',
       clientCount: this.clients.size,
+      subscriptions: {
+        deviceIds:
+          ws.subscribedDeviceIds.size > 0
+            ? Array.from(ws.subscribedDeviceIds)
+            : ['*'],
+        events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+      },
       timestamp: new Date().toISOString(),
     });
 
@@ -120,7 +170,7 @@ export class WebSocketService extends EventEmitter {
 
   /**
    * Processes incoming messages from a connected client.
-   * Supports: ping, subscribe, unsubscribe, get_latest.
+   * Supports: ping, subscribe, unsubscribe, get_latest, get_stats.
    * @private
    * @param {WebSocket} ws
    * @param {string|Buffer} rawMessage
@@ -128,6 +178,16 @@ export class WebSocketService extends EventEmitter {
   _handleClientMessage(ws, rawMessage) {
     try {
       const parsed = JSON.parse(rawMessage.toString());
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        this._send(ws, {
+          event: 'error',
+          type: 'error',
+          message: 'WebSocket message must be a JSON object',
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
       const action = (parsed.action || parsed.type || parsed.event || '').toLowerCase();
 
       switch (action) {
@@ -140,21 +200,63 @@ export class WebSocketService extends EventEmitter {
           break;
 
         case 'subscribe':
-          if (parsed.deviceId) {
-            ws.subscribedDeviceId = parsed.deviceId.toString().toUpperCase().trim();
+          if (Array.isArray(parsed.events)) {
+            const evSet = new Set(
+              parsed.events.map((e) => String(e).trim()).filter(Boolean)
+            );
+            ws.subscribedEvents = evSet.size > 0 ? evSet : null;
+          }
+
+          if (Array.isArray(parsed.deviceIds)) {
+            ws.subscribedDeviceIds.clear();
+            for (const id of parsed.deviceIds) {
+              const normalized = String(id).trim().toUpperCase();
+              if (normalized && normalized !== '*') {
+                ws.subscribedDeviceIds.add(normalized);
+              }
+            }
+            ws.subscribedDeviceId =
+              ws.subscribedDeviceIds.size === 1
+                ? Array.from(ws.subscribedDeviceIds)[0]
+                : null;
+
+            const subscribedList =
+              ws.subscribedDeviceIds.size > 0
+                ? Array.from(ws.subscribedDeviceIds)
+                : ['*'];
+
             this._send(ws, {
               event: 'subscribed',
               type: 'subscription',
-              deviceId: ws.subscribedDeviceId,
-              message: `Subscribed to telemetry for device "${ws.subscribedDeviceId}"`,
+              deviceIds: subscribedList,
+              deviceId: ws.subscribedDeviceId || '*',
+              events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+              message: `Subscribed to telemetry stream for: ${subscribedList.join(', ')}`,
+              timestamp: new Date().toISOString(),
+            });
+          } else if (parsed.deviceId && parsed.deviceId !== '*') {
+            const normalized = parsed.deviceId.toString().toUpperCase().trim();
+            ws.subscribedDeviceIds.clear();
+            ws.subscribedDeviceIds.add(normalized);
+            ws.subscribedDeviceId = normalized;
+            this._send(ws, {
+              event: 'subscribed',
+              type: 'subscription',
+              deviceId: normalized,
+              deviceIds: [normalized],
+              events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+              message: `Subscribed to telemetry for device "${normalized}"`,
               timestamp: new Date().toISOString(),
             });
           } else {
+            ws.subscribedDeviceIds.clear();
             ws.subscribedDeviceId = null;
             this._send(ws, {
               event: 'subscribed',
               type: 'subscription',
               deviceId: '*',
+              deviceIds: ['*'],
+              events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
               message: 'Subscribed to all devices telemetry stream',
               timestamp: new Date().toISOString(),
             });
@@ -162,11 +264,29 @@ export class WebSocketService extends EventEmitter {
           break;
 
         case 'unsubscribe':
-          ws.subscribedDeviceId = null;
+          if (parsed.deviceId) {
+            const target = parsed.deviceId.toString().toUpperCase().trim();
+            ws.subscribedDeviceIds.delete(target);
+            if (ws.subscribedDeviceId === target) {
+              ws.subscribedDeviceId =
+                ws.subscribedDeviceIds.size === 1
+                  ? Array.from(ws.subscribedDeviceIds)[0]
+                  : null;
+            }
+          } else {
+            ws.subscribedDeviceIds.clear();
+            ws.subscribedDeviceId = null;
+            ws.subscribedEvents = null;
+          }
+
           this._send(ws, {
             event: 'unsubscribed',
             type: 'subscription',
-            message: 'Unsubscribed from device-specific stream',
+            deviceIds:
+              ws.subscribedDeviceIds.size > 0
+                ? Array.from(ws.subscribedDeviceIds)
+                : ['*'],
+            message: 'Updated stream subscription',
             timestamp: new Date().toISOString(),
           });
           break;
@@ -184,6 +304,21 @@ export class WebSocketService extends EventEmitter {
           }
           break;
 
+        case 'get_stats':
+        case 'stats':
+          this._send(ws, {
+            event: 'stats',
+            type: 'stats',
+            data: {
+              telemetry: telemetryService.getStats(),
+              devices: deviceService.getStats(),
+              rules: ruleEvaluationService.getStats(),
+              websocket: this.getStats(),
+            },
+            timestamp: new Date().toISOString(),
+          });
+          break;
+
         default:
           this._send(ws, {
             event: 'ack',
@@ -199,6 +334,13 @@ export class WebSocketService extends EventEmitter {
         this._send(ws, {
           event: 'pong',
           type: 'pong',
+          timestamp: new Date().toISOString(),
+        });
+      } else {
+        this._send(ws, {
+          event: 'error',
+          type: 'error',
+          message: 'Invalid WebSocket message format. Expected valid JSON payload.',
           timestamp: new Date().toISOString(),
         });
       }
@@ -260,17 +402,23 @@ export class WebSocketService extends EventEmitter {
     };
     ruleEvaluationService.on('alert', this._boundAlertListener);
 
-    // 3. Device Status Broadcasting
+    // 3. Device Status & Lifecycle Broadcasting
     this._boundDeviceUpdateListener = (deviceRecord) => {
       this.broadcastDeviceStatus(deviceRecord);
     };
     deviceService.on('deviceUpdated', this._boundDeviceUpdateListener);
     deviceService.on('deviceTelemetryUpdated', this._boundDeviceUpdateListener);
+    deviceService.on('deviceDiscovered', this._boundDeviceUpdateListener);
 
     this._boundDeviceStatusListener = (deviceRecord) => {
       this.broadcastDeviceStatus(deviceRecord);
     };
     deviceService.on('deviceCreated', this._boundDeviceStatusListener);
+
+    this._boundDeviceDeletedListener = (deviceRecord) => {
+      this.broadcast('device:deleted', deviceRecord, deviceRecord?.deviceId);
+    };
+    deviceService.on('deviceDeleted', this._boundDeviceDeletedListener);
   }
 
   /**
@@ -289,16 +437,21 @@ export class WebSocketService extends EventEmitter {
     if (this._boundDeviceUpdateListener) {
       deviceService.off('deviceUpdated', this._boundDeviceUpdateListener);
       deviceService.off('deviceTelemetryUpdated', this._boundDeviceUpdateListener);
+      deviceService.off('deviceDiscovered', this._boundDeviceUpdateListener);
       this._boundDeviceUpdateListener = null;
     }
     if (this._boundDeviceStatusListener) {
       deviceService.off('deviceCreated', this._boundDeviceStatusListener);
       this._boundDeviceStatusListener = null;
     }
+    if (this._boundDeviceDeletedListener) {
+      deviceService.off('deviceDeleted', this._boundDeviceDeletedListener);
+      this._boundDeviceDeletedListener = null;
+    }
   }
 
   /**
-   * Broadcasts a message to all connected clients (with optional device filtering).
+   * Broadcasts a message to all connected clients (with optional device & event filtering).
    * @param {string} event Event name (e.g. 'telemetry', 'alert', 'device:status')
    * @param {object} data Payload data
    * @param {string} [targetDeviceId] Optional target deviceId for client subscription filtering
@@ -309,9 +462,11 @@ export class WebSocketService extends EventEmitter {
       return 0;
     }
 
+    const sequence = this.stats.totalBroadcasts + 1;
     const payload = JSON.stringify({
       event,
       type: event,
+      sequence,
       data,
       deviceId: targetDeviceId || data?.deviceId || null,
       timestamp: data?.timestamp || new Date().toISOString(),
@@ -322,13 +477,21 @@ export class WebSocketService extends EventEmitter {
 
     for (const ws of this.clients) {
       if (ws.readyState === WebSocket.OPEN) {
-        // If client specifically subscribed to a device, only send matching telemetry
-        if (
-          targetKey &&
-          ws.subscribedDeviceId &&
-          ws.subscribedDeviceId !== targetKey
-        ) {
+        if (ws.subscribedEvents && !ws.subscribedEvents.has(event)) {
           continue;
+        }
+
+        // If client specifically subscribed to device(s), only send matching records
+        const hasDeviceFilter =
+          (ws.subscribedDeviceIds && ws.subscribedDeviceIds.size > 0) ||
+          Boolean(ws.subscribedDeviceId);
+
+        if (targetKey && hasDeviceFilter) {
+          const matchedSet = ws.subscribedDeviceIds?.has(targetKey);
+          const matchedSingle = ws.subscribedDeviceId === targetKey;
+          if (!matchedSet && !matchedSingle) {
+            continue;
+          }
         }
 
         try {
@@ -340,8 +503,8 @@ export class WebSocketService extends EventEmitter {
       }
     }
 
-    this.stats.totalBroadcasts += 1;
-    this.emit('broadcast', { event, count: sentCount, data });
+    this.stats.totalBroadcasts = sequence;
+    this.emit('broadcast', { event, sequence, count: sentCount, data });
     return sentCount;
   }
 

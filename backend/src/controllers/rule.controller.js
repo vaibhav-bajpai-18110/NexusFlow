@@ -116,8 +116,15 @@ export function testRule(req, res, next) {
     if (!rule) {
       return next(new AppError(`Rule with ID "${id}" not found`, 404));
     }
-  } else if (req.body.rule) {
+  } else if (req.body?.rule && typeof req.body.rule === 'object') {
     rule = req.body.rule;
+    if (!rule.metric || !rule.condition || typeof rule.condition !== 'object') {
+      return next(
+        new AppError('Inline rule must include metric and condition object', 400, [
+          { field: 'rule', message: 'Provide valid rule.metric and rule.condition' },
+        ])
+      );
+    }
   } else {
     return next(
       new AppError('Rule definition or rule ID is required for testing', 400, [
@@ -166,11 +173,24 @@ export function getRuleAlerts(req, res) {
  * POST /api/rules/evaluate
  */
 export function evaluateTelemetryRules(req, res, next) {
-  const telemetryData = req.body.telemetry || req.body.data || req.body;
-  if (!telemetryData || !telemetryData.deviceId) {
+  const telemetryData = req.body?.telemetry || req.body?.data || req.body;
+  if (
+    !telemetryData ||
+    typeof telemetryData !== 'object' ||
+    typeof telemetryData.deviceId !== 'string' ||
+    telemetryData.deviceId.trim() === ''
+  ) {
     return next(
       new AppError('Telemetry object with deviceId is required for evaluation', 400, [
         { field: 'deviceId', message: 'telemetry payload must contain a valid deviceId' },
+      ])
+    );
+  }
+
+  if (req.body.rules !== undefined && !Array.isArray(req.body.rules)) {
+    return next(
+      new AppError('rules must be an array of rule objects', 400, [
+        { field: 'rules', message: 'rules must be an array' },
       ])
     );
   }

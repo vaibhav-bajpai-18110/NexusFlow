@@ -213,6 +213,13 @@ export class RuleEvaluationService extends EventEmitter {
     if (metricValue === undefined && telemetryRecord.metrics) {
       metricValue = telemetryRecord.metrics[rule.metric];
     }
+    if (
+      typeof metricValue === 'string' &&
+      metricValue.trim() !== '' &&
+      Number.isFinite(Number(metricValue))
+    ) {
+      metricValue = Number(metricValue);
+    }
 
     if (metricValue === undefined || metricValue === null || typeof metricValue !== 'number' || !Number.isFinite(metricValue)) {
       return {

@@ -432,4 +432,142 @@ describe('WebSocket & MongoDB CRUD Integration Verification (Task 12)', () => {
       assert.equal(typeof body.websocket.connectedClients, 'number');
     });
   });
+
+  // =========================================================================
+  // 5. Enhanced WebSocket Subscriptions, Stats, Lifecycle & Errors (Task 14)
+  // =========================================================================
+  describe('5. Enhanced WebSocket Streaming & Filtering (Task 14)', () => {
+    it('supports multi-device subscription filtering via deviceIds array', async () => {
+      const ws = new WebSocket(wsUrl);
+      await new Promise((resolve) => ws.on('open', resolve));
+
+      const subscribedPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'subscribed') resolve(parsed);
+        });
+      });
+
+      ws.send(JSON.stringify({ action: 'subscribe', deviceIds: ['TURBINE_001', 'PUMP_003'] }));
+      const subAck = await subscribedPromise;
+      assert.deepEqual(subAck.deviceIds, ['TURBINE_001', 'PUMP_003']);
+
+      const receivedTelemetry = [];
+      ws.on('message', (data) => {
+        const parsed = JSON.parse(data.toString());
+        if (parsed.event === 'telemetry') {
+          receivedTelemetry.push(parsed);
+        }
+      });
+
+      // Ingest telemetry for MOTOR_002 (not subscribed), TURBINE_001 (subscribed), PUMP_003 (subscribed)
+      await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'MOTOR_002', vibration: 1.8 }),
+      });
+      await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'TURBINE_001', temperature: 76.5 }),
+      });
+      await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'PUMP_003', pressure: 42.3 }),
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      assert.equal(receivedTelemetry.length, 2);
+      assert.equal(receivedTelemetry[0].deviceId, 'TURBINE_001');
+      assert.equal(receivedTelemetry[1].deviceId, 'PUMP_003');
+      assert.ok(typeof receivedTelemetry[0].sequence === 'number');
+      assert.ok(receivedTelemetry[1].sequence > receivedTelemetry[0].sequence);
+
+      ws.close();
+    });
+
+    it('supports URL query parameter subscriptions on WebSocket handshake', async () => {
+      const ws = new WebSocket(`${wsUrl}?deviceId=BOILER_004&events=telemetry`);
+
+      const welcome = await new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'connected') resolve(parsed);
+        });
+      });
+
+      assert.deepEqual(welcome.subscriptions.deviceIds, ['BOILER_004']);
+      assert.deepEqual(welcome.subscriptions.events, ['telemetry']);
+
+      ws.close();
+    });
+
+    it('supports get_stats action and returns live WebSocket, telemetry, device, and rule stats', async () => {
+      const ws = new WebSocket(wsUrl);
+      await new Promise((resolve) => ws.on('open', resolve));
+
+      const statsPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'stats') resolve(parsed);
+        });
+      });
+
+      ws.send(JSON.stringify({ action: 'get_stats' }));
+      const statsMsg = await statsPromise;
+
+      assert.equal(statsMsg.event, 'stats');
+      assert.ok(statsMsg.data.telemetry);
+      assert.ok(statsMsg.data.devices);
+      assert.ok(statsMsg.data.rules);
+      assert.ok(statsMsg.data.websocket);
+      assert.equal(statsMsg.data.websocket.isRunning, true);
+
+      ws.close();
+    });
+
+    it('broadcasts device:deleted event when a device is deleted via API', async () => {
+      const ws = new WebSocket(wsUrl);
+      await new Promise((resolve) => ws.on('open', resolve));
+
+      const deletedPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'device:deleted') resolve(parsed);
+        });
+      });
+
+      const delRes = await client('/api/devices/MOTOR_002', { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
+
+      const deletedMsg = await deletedPromise;
+      assert.equal(deletedMsg.event, 'device:deleted');
+      assert.equal(deletedMsg.deviceId, 'MOTOR_002');
+
+      ws.close();
+    });
+
+    it('returns structured error event on malformed client message over WebSocket', async () => {
+      const ws = new WebSocket(wsUrl);
+      await new Promise((resolve) => ws.on('open', resolve));
+
+      const errPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'error') resolve(parsed);
+        });
+      });
+
+      ws.send('{invalid-ws-json');
+      const errMsg = await errPromise;
+
+      assert.equal(errMsg.event, 'error');
+      assert.equal(errMsg.type, 'error');
+      assert.match(errMsg.message, /Invalid WebSocket message format/);
+
+      ws.close();
+    });
+  });
 });

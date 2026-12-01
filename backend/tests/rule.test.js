@@ -610,4 +610,117 @@ describe('NexusFlow Rules & Evaluation Engine (Task 7)', () => {
       assert.equal(typeof backendRoutes.default, 'function');
     });
   });
+
+  // =========================================================================
+  // 10. Rule Update & Evaluation Error Handling Consistency (Task 14)
+  // =========================================================================
+  describe('Rule Validation, Condition Evaluation & Error Handling (Task 14)', () => {
+    it('returns 400 Bad Request for non-string status, invalid severity, or empty threshold on PUT /api/rules/:id', async () => {
+      const badStatusRes = await client('/api/rules/RULE_001', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: { status: 123 },
+      });
+      assert.equal(badStatusRes.status, 400);
+
+      const badSeverityRes = await client('/api/rules/RULE_001', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: { action: { severity: null } },
+      });
+      assert.equal(badSeverityRes.status, 400);
+
+      const emptyThresholdRes = await client('/api/rules/RULE_001', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: { condition: { threshold: '' } },
+      });
+      assert.equal(emptyThresholdRes.status, 400);
+
+      const badDescRes = await client('/api/rules/RULE_001', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: { description: 999 },
+      });
+      assert.equal(badDescRes.status, 400);
+    });
+
+    it('returns 400 Bad Request when POST /api/rules/test receives an inline rule missing condition', async () => {
+      const res = await client('/api/rules/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          rule: { deviceId: 'TURBINE_001', metric: 'temperature' },
+          telemetry: { deviceId: 'TURBINE_001', temperature: 90 },
+        },
+      });
+      const body = await res.json();
+      assert.equal(res.status, 400);
+      assert.equal(body.success, false);
+      assert.match(body.message, /metric and condition object/);
+    });
+
+    it('returns 400 Bad Request when POST /api/rules/evaluate receives non-array rules', async () => {
+      const res = await client('/api/rules/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          telemetry: { deviceId: 'TURBINE_001', temperature: 90 },
+          rules: 'not-an-array',
+        },
+      });
+      const body = await res.json();
+      assert.equal(res.status, 400);
+      assert.equal(body.success, false);
+      assert.match(body.message, /rules must be an array/);
+    });
+
+    it('evaluates equality, inequality, greater-than, less-than, and numeric-string conditions accurately', async () => {
+      const res = await client('/api/rules/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          telemetry: { deviceId: 'TURBINE_001', temperature: '80', pressure: 35 },
+          rules: [
+            {
+              ruleId: 'R_EQ',
+              name: 'Exact Match',
+              deviceId: 'TURBINE_001',
+              metric: 'temperature',
+              condition: { operator: '==', threshold: 80 },
+              action: { type: 'alert', severity: 'info' },
+              enabled: true,
+              status: 'active',
+            },
+            {
+              ruleId: 'R_NEQ',
+              name: 'Not Equal',
+              deviceId: 'TURBINE_001',
+              metric: 'pressure',
+              condition: { operator: '!=', threshold: 40 },
+              action: { type: 'alert', severity: 'warning' },
+              enabled: true,
+              status: 'active',
+            },
+            {
+              ruleId: 'R_LT',
+              name: 'Low Temp',
+              deviceId: 'TURBINE_001',
+              metric: 'temperature',
+              condition: { operator: '<', threshold: 50 },
+              action: { type: 'alert', severity: 'info' },
+              enabled: true,
+              status: 'active',
+            },
+          ],
+        },
+      });
+      const body = await res.json();
+
+      assert.equal(res.status, 200);
+      assert.equal(body.totalRulesEvaluated, 3);
+      assert.equal(body.matchedCount, 2);
+      assert.equal(body.unmatchedCount, 1);
+    });
+  });
 });

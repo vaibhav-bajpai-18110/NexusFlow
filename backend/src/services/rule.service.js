@@ -280,7 +280,17 @@ class RuleService extends EventEmitter {
    * @returns {boolean}
    */
   evaluateCondition(value, operator, threshold) {
-    switch (operator) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return false;
+    }
+    if (typeof threshold !== 'number' || !Number.isFinite(threshold)) {
+      return false;
+    }
+    if (!operator || typeof operator !== 'string') {
+      return false;
+    }
+
+    switch (operator.trim()) {
       case '>':
         return value > threshold;
       case '>=':
@@ -290,8 +300,13 @@ class RuleService extends EventEmitter {
       case '<=':
         return value <= threshold;
       case '==':
+      case '===':
+      case '=':
+      case 'eq':
         return value === threshold;
       case '!=':
+      case '!==':
+      case 'ne':
         return value !== threshold;
       default:
         return false;
@@ -304,12 +319,12 @@ class RuleService extends EventEmitter {
    * @param {object} telemetryData
    */
   evaluateRule(rule, telemetryData) {
-    if (!rule || !telemetryData) {
-      return { triggered: false, reason: 'Missing rule or telemetry data' };
+    if (!rule || !telemetryData || !rule.condition || typeof rule.condition !== 'object') {
+      return { triggered: false, reason: 'Missing rule, condition, or telemetry data' };
     }
 
     // Check device match if rule targets a specific device
-    if (rule.deviceId !== '*') {
+    if (rule.deviceId && rule.deviceId !== '*') {
       const incomingId = (telemetryData.deviceId || '').toString().trim().toUpperCase();
       if (incomingId && incomingId !== rule.deviceId.toUpperCase()) {
         return {
@@ -324,6 +339,9 @@ class RuleService extends EventEmitter {
     if (val === undefined && telemetryData.metrics) {
       val = telemetryData.metrics[rule.metric];
     }
+    if (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val))) {
+      val = Number(val);
+    }
 
     if (val === undefined || val === null || typeof val !== 'number' || !Number.isFinite(val)) {
       return {
@@ -332,7 +350,8 @@ class RuleService extends EventEmitter {
       };
     }
 
-    const isTriggered = this.evaluateCondition(val, rule.condition.operator, rule.condition.threshold);
+    const threshold = Number(rule.condition.threshold);
+    const isTriggered = this.evaluateCondition(val, rule.condition.operator, threshold);
 
     return {
       triggered: isTriggered,
@@ -342,7 +361,7 @@ class RuleService extends EventEmitter {
       metric: rule.metric,
       value: val,
       operator: rule.condition.operator,
-      threshold: rule.condition.threshold,
+      threshold,
       action: isTriggered ? rule.action : null,
       evaluatedAt: new Date().toISOString(),
     };

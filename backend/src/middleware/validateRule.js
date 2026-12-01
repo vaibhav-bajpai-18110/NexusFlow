@@ -79,7 +79,7 @@ export function validateCreateRule(req, _res, next) {
 
     // threshold
     const threshold = body.condition.threshold;
-    if (threshold === undefined || threshold === null) {
+    if (threshold === undefined || threshold === null || (typeof threshold === 'string' && threshold.trim() === '')) {
       errors.push({ field: 'condition.threshold', message: 'condition.threshold is required' });
     } else {
       const numThreshold = Number(threshold);
@@ -192,12 +192,33 @@ export function validateUpdateRule(req, _res, next) {
     }
   }
 
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== 'string' || body.description.trim().length > 500) {
+      errors.push({ field: 'description', message: 'description must be a string up to 500 characters' });
+    }
+  }
+
+  if (body.deviceId !== undefined) {
+    if (typeof body.deviceId !== 'string' || body.deviceId.trim().length === 0 || body.deviceId.trim().length > 50) {
+      errors.push({ field: 'deviceId', message: 'deviceId must be a non-empty string up to 50 characters' });
+    }
+  }
+
+  if (body.metric !== undefined) {
+    if (typeof body.metric !== 'string' || body.metric.trim().length < 1 || body.metric.trim().length > 50) {
+      errors.push({ field: 'metric', message: 'metric must be a string between 1 and 50 characters' });
+    }
+  }
+
   if (body.condition !== undefined) {
     if (!isPlainObject(body.condition)) {
       errors.push({ field: 'condition', message: 'condition must be a JSON object' });
     } else {
       if (body.condition.operator !== undefined) {
-        if (!ALLOWED_OPERATORS.has(body.condition.operator.toString().trim())) {
+        if (
+          typeof body.condition.operator !== 'string' ||
+          !ALLOWED_OPERATORS.has(body.condition.operator.trim())
+        ) {
           errors.push({
             field: 'condition.operator',
             message: `condition.operator must be one of: ${Array.from(ALLOWED_OPERATORS).join(', ')}`,
@@ -205,8 +226,13 @@ export function validateUpdateRule(req, _res, next) {
         }
       }
       if (body.condition.threshold !== undefined) {
-        const num = Number(body.condition.threshold);
-        if (!Number.isFinite(num)) {
+        const thresholdVal = body.condition.threshold;
+        if (
+          thresholdVal === null ||
+          (typeof thresholdVal !== 'number' && typeof thresholdVal !== 'string') ||
+          (typeof thresholdVal === 'string' && thresholdVal.trim() === '') ||
+          !Number.isFinite(Number(thresholdVal))
+        ) {
           errors.push({
             field: 'condition.threshold',
             message: 'condition.threshold must be a finite number',
@@ -220,20 +246,44 @@ export function validateUpdateRule(req, _res, next) {
     if (!isPlainObject(body.action)) {
       errors.push({ field: 'action', message: 'action must be a JSON object' });
     } else {
-      if (body.action.severity !== undefined && !ALLOWED_SEVERITIES.has(body.action.severity.toLowerCase().trim())) {
-        errors.push({
-          field: 'action.severity',
-          message: `action.severity must be one of: ${Array.from(ALLOWED_SEVERITIES).join(', ')}`,
-        });
+      if (body.action.severity !== undefined) {
+        if (
+          typeof body.action.severity !== 'string' ||
+          !ALLOWED_SEVERITIES.has(body.action.severity.toLowerCase().trim())
+        ) {
+          errors.push({
+            field: 'action.severity',
+            message: `action.severity must be one of: ${Array.from(ALLOWED_SEVERITIES).join(', ')}`,
+          });
+        }
+      }
+      if (body.action.type !== undefined) {
+        if (
+          typeof body.action.type !== 'string' ||
+          !ALLOWED_ACTION_TYPES.has(body.action.type.toLowerCase().trim())
+        ) {
+          errors.push({
+            field: 'action.type',
+            message: `action.type must be one of: ${Array.from(ALLOWED_ACTION_TYPES).join(', ')}`,
+          });
+        }
+      }
+      if (body.action.message !== undefined && typeof body.action.message !== 'string') {
+        errors.push({ field: 'action.message', message: 'action.message must be a string' });
       }
     }
   }
 
-  if (body.status !== undefined && !ALLOWED_STATUSES.has(body.status.toLowerCase().trim())) {
-    errors.push({
-      field: 'status',
-      message: `status must be one of: ${Array.from(ALLOWED_STATUSES).join(', ')}`,
-    });
+  if (body.status !== undefined) {
+    if (
+      typeof body.status !== 'string' ||
+      !ALLOWED_STATUSES.has(body.status.toLowerCase().trim())
+    ) {
+      errors.push({
+        field: 'status',
+        message: `status must be one of: ${Array.from(ALLOWED_STATUSES).join(', ')}`,
+      });
+    }
   }
 
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean') {
