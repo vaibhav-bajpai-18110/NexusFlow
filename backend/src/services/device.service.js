@@ -147,7 +147,8 @@ class DeviceService extends EventEmitter {
       throw new AppError(`Device with ID "${normalizedId}" already exists`, 409);
     }
 
-    const type = deviceData.type ? deviceData.type.trim() : 'General';
+    const type =
+      deviceData.type && deviceData.type.trim() ? deviceData.type.trim() : 'General';
     const unit =
       deviceData.unit !== undefined && deviceData.unit !== null && deviceData.unit !== ''
         ? deviceData.unit.trim()
@@ -186,7 +187,10 @@ class DeviceService extends EventEmitter {
       return null;
     }
 
-    const type = updateData.type !== undefined ? updateData.type.trim() : existing.type;
+    const type =
+      updateData.type !== undefined
+        ? updateData.type.trim() || existing.type
+        : existing.type;
     const unit = updateData.unit !== undefined ? updateData.unit.trim() : existing.unit;
 
     const updated = {

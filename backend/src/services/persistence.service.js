@@ -524,7 +524,8 @@ export async function saveDevice(deviceData) {
       throw err;
     }
 
-    const type = deviceData.type ? deviceData.type.trim() : 'General';
+    const type =
+      deviceData.type && deviceData.type.trim() ? deviceData.type.trim() : 'General';
     const unit =
       deviceData.unit !== undefined && deviceData.unit !== null && deviceData.unit !== ''
         ? deviceData.unit.trim()

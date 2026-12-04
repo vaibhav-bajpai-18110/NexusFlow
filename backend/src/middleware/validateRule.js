@@ -1,6 +1,35 @@
 import { AppError } from '../utils/AppError.js';
 
 const ALLOWED_OPERATORS = new Set(['>', '>=', '<', '<=', '==', '!=']);
+const OPERATOR_ALIASES = {
+  '>': '>',
+  gt: '>',
+  greater_than: '>',
+  '>=': '>=',
+  gte: '>=',
+  greater_than_or_equal: '>=',
+  '<': '<',
+  lt: '<',
+  less_than: '<',
+  '<=': '<=',
+  lte: '<=',
+  less_than_or_equal: '<=',
+  '==': '==',
+  '===': '==',
+  '=': '==',
+  eq: '==',
+  equal_to: '==',
+  '!=': '!=',
+  '!==': '!=',
+  ne: '!=',
+  not_equal_to: '!=',
+};
+
+function normalizeOperator(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  return OPERATOR_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+}
 const ALLOWED_SEVERITIES = new Set(['critical', 'warning', 'info']);
 const ALLOWED_ACTION_TYPES = new Set(['alert', 'notification', 'webhook']);
 const ALLOWED_STATUSES = new Set(['active', 'disabled']);
@@ -58,6 +87,17 @@ export function validateCreateRule(req, _res, next) {
     if (trimmedMetric.length < 1 || trimmedMetric.length > 50) {
       errors.push({ field: 'metric', message: 'metric must be between 1 and 50 characters long' });
     }
+  }
+
+  // Support flat frontend RuleManagement payload: { condition: 'greater_than', threshold } or { operator, threshold }
+  if (typeof body.condition === 'string' || (body.condition === undefined && body.operator !== undefined)) {
+    const rawOp = typeof body.condition === 'string' ? body.condition : body.operator;
+    body.condition = {
+      operator: normalizeOperator(rawOp),
+      threshold: body.threshold,
+    };
+  } else if (isPlainObject(body.condition) && typeof body.condition.operator === 'string') {
+    body.condition.operator = normalizeOperator(body.condition.operator);
   }
 
   // 4. condition validation
@@ -211,10 +251,20 @@ export function validateUpdateRule(req, _res, next) {
   }
 
   if (body.condition !== undefined) {
+    if (typeof body.condition === 'string') {
+      body.condition = {
+        operator: normalizeOperator(body.condition),
+        ...(body.threshold !== undefined ? { threshold: body.threshold } : {}),
+      };
+    }
+
     if (!isPlainObject(body.condition)) {
       errors.push({ field: 'condition', message: 'condition must be a JSON object' });
     } else {
       if (body.condition.operator !== undefined) {
+        if (typeof body.condition.operator === 'string') {
+          body.condition.operator = normalizeOperator(body.condition.operator);
+        }
         if (
           typeof body.condition.operator !== 'string' ||
           !ALLOWED_OPERATORS.has(body.condition.operator.trim())
