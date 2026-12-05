@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import {
+  acknowledgeAlert,
+  generateAlert,
+} from '../controllers/alert.controller.js';
+import {
   createRule,
   deleteRule,
   evaluateTelemetryRules,
@@ -21,6 +25,8 @@ router.post('/test', testRule);
 
 // RxJS Evaluation & Alerts endpoints (placed before :id route)
 router.get('/alerts', getRuleAlerts);
+router.post('/alerts/generate', generateAlert);
+router.patch('/alerts/:alertId/acknowledge', acknowledgeAlert);
 router.post('/evaluate', evaluateTelemetryRules);
 
 // Rules CRUD routes

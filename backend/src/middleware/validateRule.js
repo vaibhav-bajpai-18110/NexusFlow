@@ -33,9 +33,94 @@ function normalizeOperator(raw) {
 const ALLOWED_SEVERITIES = new Set(['critical', 'warning', 'info']);
 const ALLOWED_ACTION_TYPES = new Set(['alert', 'notification', 'webhook']);
 const ALLOWED_STATUSES = new Set(['active', 'disabled']);
+const ALLOWED_WINDOW_TYPES = new Set(['none', 'avg', 'min', 'max']);
 
 function isPlainObject(val) {
   return val !== null && typeof val === 'object' && !Array.isArray(val);
+}
+
+/**
+ * Validates and normalizes a rule condition object (`operator`, `threshold`, `window`).
+ * @param {object} condition
+ * @param {Array<{field: string, message: string}>} errors
+ * @param {object} [options]
+ * @param {boolean} [options.requireFields=true]
+ * @param {string} [options.prefix='condition']
+ */
+export function validateRuleCondition(condition, errors, options = {}) {
+  const { requireFields = true, prefix = 'condition' } = options;
+
+  if (!isPlainObject(condition)) {
+    errors.push({ field: prefix, message: `${prefix} must be a JSON object` });
+    return;
+  }
+
+  if (condition.operator !== undefined) {
+    if (typeof condition.operator === 'string') {
+      condition.operator = normalizeOperator(condition.operator);
+    }
+    if (
+      typeof condition.operator !== 'string' ||
+      !ALLOWED_OPERATORS.has(condition.operator.trim())
+    ) {
+      errors.push({
+        field: `${prefix}.operator`,
+        message: `condition.operator must be one of: ${Array.from(ALLOWED_OPERATORS).join(', ')}`,
+      });
+    }
+  } else if (requireFields) {
+    errors.push({ field: `${prefix}.operator`, message: 'condition.operator is required' });
+  }
+
+  if (condition.threshold !== undefined) {
+    const threshold = condition.threshold;
+    if (
+      threshold === null ||
+      (typeof threshold !== 'number' && typeof threshold !== 'string') ||
+      (typeof threshold === 'string' && threshold.trim() === '')
+    ) {
+      errors.push({
+        field: `${prefix}.threshold`,
+        message: requireFields
+          ? 'condition.threshold is required'
+          : 'condition.threshold must be a finite number',
+      });
+    } else if (!Number.isFinite(Number(threshold))) {
+      errors.push({
+        field: `${prefix}.threshold`,
+        message: 'condition.threshold must be a finite number',
+      });
+    }
+  } else if (requireFields) {
+    errors.push({ field: `${prefix}.threshold`, message: 'condition.threshold is required' });
+  }
+
+  if (condition.window !== undefined && condition.window !== null) {
+    if (!isPlainObject(condition.window)) {
+      errors.push({ field: `${prefix}.window`, message: 'condition.window must be a JSON object' });
+    } else {
+      if (condition.window.type !== undefined) {
+        if (
+          typeof condition.window.type !== 'string' ||
+          !ALLOWED_WINDOW_TYPES.has(condition.window.type.toLowerCase().trim())
+        ) {
+          errors.push({
+            field: `${prefix}.window.type`,
+            message: `condition.window.type must be one of: ${Array.from(ALLOWED_WINDOW_TYPES).join(', ')}`,
+          });
+        }
+      }
+      if (condition.window.size !== undefined) {
+        const sizeNum = Number(condition.window.size);
+        if (!Number.isInteger(sizeNum) || sizeNum < 1 || sizeNum > 100) {
+          errors.push({
+            field: `${prefix}.window.size`,
+            message: 'condition.window.size must be an integer between 1 and 100',
+          });
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -103,38 +188,8 @@ export function validateCreateRule(req, _res, next) {
   // 4. condition validation
   if (!body.condition) {
     errors.push({ field: 'condition', message: 'condition object is required' });
-  } else if (!isPlainObject(body.condition)) {
-    errors.push({ field: 'condition', message: 'condition must be a JSON object' });
   } else {
-    // operator
-    const operator = body.condition.operator;
-    if (!operator) {
-      errors.push({ field: 'condition.operator', message: 'condition.operator is required' });
-    } else if (typeof operator !== 'string' || !ALLOWED_OPERATORS.has(operator.trim())) {
-      errors.push({
-        field: 'condition.operator',
-        message: `condition.operator must be one of: ${Array.from(ALLOWED_OPERATORS).join(', ')}`,
-      });
-    }
-
-    // threshold
-    const threshold = body.condition.threshold;
-    if (threshold === undefined || threshold === null || (typeof threshold === 'string' && threshold.trim() === '')) {
-      errors.push({ field: 'condition.threshold', message: 'condition.threshold is required' });
-    } else {
-      const numThreshold = Number(threshold);
-      if (typeof threshold !== 'number' && typeof threshold !== 'string') {
-        errors.push({
-          field: 'condition.threshold',
-          message: 'condition.threshold must be a number',
-        });
-      } else if (!Number.isFinite(numThreshold)) {
-        errors.push({
-          field: 'condition.threshold',
-          message: 'condition.threshold must be a finite number',
-        });
-      }
-    }
+    validateRuleCondition(body.condition, errors, { requireFields: true });
   }
 
   // 5. action validation (optional)
@@ -258,38 +313,7 @@ export function validateUpdateRule(req, _res, next) {
       };
     }
 
-    if (!isPlainObject(body.condition)) {
-      errors.push({ field: 'condition', message: 'condition must be a JSON object' });
-    } else {
-      if (body.condition.operator !== undefined) {
-        if (typeof body.condition.operator === 'string') {
-          body.condition.operator = normalizeOperator(body.condition.operator);
-        }
-        if (
-          typeof body.condition.operator !== 'string' ||
-          !ALLOWED_OPERATORS.has(body.condition.operator.trim())
-        ) {
-          errors.push({
-            field: 'condition.operator',
-            message: `condition.operator must be one of: ${Array.from(ALLOWED_OPERATORS).join(', ')}`,
-          });
-        }
-      }
-      if (body.condition.threshold !== undefined) {
-        const thresholdVal = body.condition.threshold;
-        if (
-          thresholdVal === null ||
-          (typeof thresholdVal !== 'number' && typeof thresholdVal !== 'string') ||
-          (typeof thresholdVal === 'string' && thresholdVal.trim() === '') ||
-          !Number.isFinite(Number(thresholdVal))
-        ) {
-          errors.push({
-            field: 'condition.threshold',
-            message: 'condition.threshold must be a finite number',
-          });
-        }
-      }
-    }
+    validateRuleCondition(body.condition, errors, { requireFields: false });
   }
 
   if (body.action !== undefined) {

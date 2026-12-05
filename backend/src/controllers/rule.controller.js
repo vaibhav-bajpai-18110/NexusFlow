@@ -1,3 +1,4 @@
+import { validateRuleCondition } from '../middleware/validateRule.js';
 import {
   deleteRuleFromDB,
   getRuleByIdFromDB,
@@ -141,15 +142,20 @@ export async function testRule(req, res, next) {
         return next(new AppError(`Rule with ID "${id}" not found`, 404));
       }
     } else if (req.body?.rule && typeof req.body.rule === 'object') {
-    rule = req.body.rule;
-    if (!rule.metric || !rule.condition || typeof rule.condition !== 'object') {
-      return next(
-        new AppError('Inline rule must include metric and condition object', 400, [
-          { field: 'rule', message: 'Provide valid rule.metric and rule.condition' },
-        ])
-      );
-    }
-  } else {
+      rule = req.body.rule;
+      if (!rule.metric || !rule.condition || typeof rule.condition !== 'object') {
+        return next(
+          new AppError('Inline rule must include metric and condition object', 400, [
+            { field: 'rule', message: 'Provide valid rule.metric and rule.condition' },
+          ])
+        );
+      }
+      const condErrors = [];
+      validateRuleCondition(rule.condition, condErrors, { requireFields: true });
+      if (condErrors.length > 0) {
+        return next(new AppError('Invalid rule condition for testing', 400, condErrors));
+      }
+    } else {
     return next(
       new AppError('Rule definition or rule ID is required for testing', 400, [
         { field: 'rule', message: 'Provide rule object or pass rule ID in path' },
@@ -178,11 +184,12 @@ export async function testRule(req, res, next) {
  * GET /api/rules/alerts
  */
 export function getRuleAlerts(req, res) {
-  const { deviceId, ruleId, severity, limit } = req.query;
+  const { deviceId, ruleId, severity, acknowledged, limit } = req.query;
   const alerts = ruleEvaluationService.getAlerts({
     deviceId,
     ruleId,
     severity,
+    acknowledged,
     limit,
   });
 
@@ -200,46 +207,82 @@ export function getRuleAlerts(req, res) {
  * POST /api/rules/evaluate
  */
 export function evaluateTelemetryRules(req, res, next) {
-  const telemetryData = req.body?.telemetry || req.body?.data || req.body;
-  if (
-    !telemetryData ||
-    typeof telemetryData !== 'object' ||
-    typeof telemetryData.deviceId !== 'string' ||
-    telemetryData.deviceId.trim() === ''
-  ) {
-    return next(
-      new AppError('Telemetry object with deviceId is required for evaluation', 400, [
-        { field: 'deviceId', message: 'telemetry payload must contain a valid deviceId' },
-      ])
+  try {
+    const telemetryData = req.body?.telemetry || req.body?.data || req.body;
+    if (
+      !telemetryData ||
+      typeof telemetryData !== 'object' ||
+      typeof telemetryData.deviceId !== 'string' ||
+      telemetryData.deviceId.trim() === ''
+    ) {
+      return next(
+        new AppError('Telemetry object with deviceId is required for evaluation', 400, [
+          { field: 'deviceId', message: 'telemetry payload must contain a valid deviceId' },
+        ])
+      );
+    }
+
+    if (req.body.rules !== undefined) {
+      if (!Array.isArray(req.body.rules)) {
+        return next(
+          new AppError('rules must be an array of rule objects', 400, [
+            { field: 'rules', message: 'rules must be an array' },
+          ])
+        );
+      }
+
+      const ruleValidationErrors = [];
+      for (let i = 0; i < req.body.rules.length; i++) {
+        const candidate = req.body.rules[i];
+        if (!candidate || typeof candidate !== 'object') {
+          ruleValidationErrors.push({
+            field: `rules[${i}]`,
+            message: 'Rule item must be a JSON object',
+          });
+        } else if (candidate.condition) {
+          validateRuleCondition(candidate.condition, ruleValidationErrors, {
+            requireFields: true,
+            prefix: `rules[${i}].condition`,
+          });
+        } else {
+          ruleValidationErrors.push({
+            field: `rules[${i}].condition`,
+            message: 'condition object is required',
+          });
+        }
+      }
+
+      if (ruleValidationErrors.length > 0) {
+        return next(
+          new AppError('Validation failed for rules provided in evaluation request', 400, ruleValidationErrors)
+        );
+      }
+    }
+
+    const results = ruleEvaluationService.evaluateTelemetry(
+      telemetryData,
+      req.body.rules
     );
+
+    const matched = results.filter((r) => r.matched);
+    const unmatched = results.filter((r) => !r.matched);
+    const errors = results.filter((r) => Boolean(r.error));
+
+    return res.status(200).json({
+      success: true,
+      status: 'ok',
+      totalRulesEvaluated: results.length,
+      matchedCount: matched.length,
+      unmatchedCount: unmatched.length,
+      errorCount: errors.length,
+      data: {
+        matched,
+        unmatched,
+        errors,
+        all: results,
+      },
+    });
+  } catch (err) {
+    return next(err);
   }
-
-  if (req.body.rules !== undefined && !Array.isArray(req.body.rules)) {
-    return next(
-      new AppError('rules must be an array of rule objects', 400, [
-        { field: 'rules', message: 'rules must be an array' },
-      ])
-    );
-  }
-
-  const results = ruleEvaluationService.evaluateTelemetry(
-    telemetryData,
-    req.body.rules
-  );
-
-  const matched = results.filter((r) => r.matched);
-  const unmatched = results.filter((r) => !r.matched);
-
-  return res.status(200).json({
-    success: true,
-    status: 'ok',
-    totalRulesEvaluated: results.length,
-    matchedCount: matched.length,
-    unmatchedCount: unmatched.length,
-    data: {
-      matched,
-      unmatched,
-      all: results,
-    },
-  });
 }

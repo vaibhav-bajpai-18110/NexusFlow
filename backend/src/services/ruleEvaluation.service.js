@@ -38,6 +38,12 @@ export class RuleEvaluationService extends EventEmitter {
     this.rollingWindows = new Map();
 
     /**
+     * Ring buffer of rule execution errors captured during stream/batch evaluation.
+     * @type {Array<object>}
+     */
+    this.executionErrors = [];
+
+    /**
      * Operational statistics counter.
      */
     this.stats = {
@@ -45,6 +51,7 @@ export class RuleEvaluationService extends EventEmitter {
       totalMatches: 0,
       totalNonMatches: 0,
       totalAlertsEmitted: 0,
+      totalExecutionErrors: 0,
     };
 
     // -----------------------------------------------------------------------
@@ -100,8 +107,8 @@ export class RuleEvaluationService extends EventEmitter {
     // 2. Listen to matched alerts stream and record alerts & emit events
     this.alerts$.subscribe({
       next: (alertResult) => {
-        this._recordAlert(alertResult);
-        this.emit('alert', alertResult);
+        const recorded = this._recordAlert(alertResult);
+        this.emit('alert', recorded);
       },
       error: (err) => {
         console.error('[RuleEvaluationService] Alerts stream error:', err);
@@ -308,14 +315,50 @@ export class RuleEvaluationService extends EventEmitter {
       };
     }
 
+    if (!rule.condition || typeof rule.condition !== 'object') {
+      return {
+        matched: false,
+        triggered: false,
+        ruleId: rule.ruleId || 'UNKNOWN',
+        ruleName: rule.name || 'Unknown Rule',
+        deviceId: telemetryRecord.deviceId || rule.deviceId || 'UNKNOWN',
+        metric: rule.metric || 'unknown',
+        value: NaN,
+        operator: '==',
+        threshold: NaN,
+        action: null,
+        error: 'Rule condition is missing or invalid',
+        reason: 'Rule condition must be an object with operator and threshold',
+        evaluatedAt,
+      };
+    }
+
+    const operator = typeof rule.condition.operator === 'string' ? rule.condition.operator.trim() : '';
+    const threshold = Number(rule.condition.threshold);
+    if (!operator || !Number.isFinite(threshold)) {
+      return {
+        matched: false,
+        triggered: false,
+        ruleId: rule.ruleId || 'UNKNOWN',
+        ruleName: rule.name || 'Unknown Rule',
+        deviceId: telemetryRecord.deviceId || rule.deviceId || 'UNKNOWN',
+        metric: rule.metric || 'unknown',
+        value: NaN,
+        operator: operator || '==',
+        threshold,
+        action: null,
+        error: 'Invalid rule condition operator or threshold',
+        reason: 'Rule condition must specify valid operator and finite numeric threshold',
+        evaluatedAt,
+      };
+    }
+
     const { evaluatedValue, aggregationType, windowSize } = this._computeEvaluatedValue(
       rule,
       telemetryDeviceId,
       metricValue
     );
 
-    const operator = rule.condition?.operator || '==';
-    const threshold = Number(rule.condition?.threshold);
     const matched = this.evaluateCondition(evaluatedValue, operator, threshold);
 
     const valueDesc =
@@ -372,32 +415,61 @@ export class RuleEvaluationService extends EventEmitter {
 
     for (const rule of relevantRules) {
       this.stats.totalEvaluations += 1;
-      const evaluation = this.evaluateRule(rule, telemetryRecord);
+      try {
+        const evaluation = this.evaluateRule(rule, telemetryRecord);
 
-      if (evaluation.matched) {
-        this.stats.totalMatches += 1;
-        // Update rule lastTriggeredAt on the live rule object
-        if (rule) {
-          rule.lastTriggeredAt = evaluation.evaluatedAt;
+        if (evaluation.error) {
+          this._recordExecutionError(rule, telemetryRecord, new Error(evaluation.error));
         }
-      } else {
-        this.stats.totalNonMatches += 1;
-      }
 
-      // Publish to RxJS evaluations$ Subject
-      this.evaluations$.next(evaluation);
+        if (evaluation.matched) {
+          this.stats.totalMatches += 1;
+          if (rule) {
+            rule.lastTriggeredAt = evaluation.evaluatedAt;
+          }
+        } else {
+          this.stats.totalNonMatches += 1;
+        }
+
+        // Publish to RxJS evaluations$ Subject
+        this.evaluations$.next(evaluation);
+      } catch (err) {
+        this._recordExecutionError(rule, telemetryRecord, err);
+      }
     }
   }
 
   /**
-   * Stores a matched alert in the ring buffer.
+   * Records a rule execution error without crashing evaluation pipeline.
+   * @private
+   */
+  _recordExecutionError(rule, telemetryRecord, error) {
+    const entry = {
+      ruleId: rule?.ruleId || 'UNKNOWN',
+      deviceId: telemetryRecord?.deviceId || rule?.deviceId || 'UNKNOWN',
+      message: error?.message || 'Unexpected rule execution error',
+      timestamp: new Date().toISOString(),
+    };
+    this.executionErrors.unshift(entry);
+    if (this.executionErrors.length > 100) {
+      this.executionErrors.pop();
+    }
+    this.stats.totalExecutionErrors += 1;
+    this.emit('evaluationError', entry);
+    return entry;
+  }
+
+  /**
+   * Stores a matched alert in the ring buffer and returns the stored entry.
    * @private
    * @param {EvaluationResult} alertResult
+   * @returns {EvaluationResult}
    */
   _recordAlert(alertResult) {
     const alertEntry = {
       ...alertResult,
       alertId: alertResult.alertId || `ALERT_${Date.now()}_${this.stats.totalAlertsEmitted + 1}`,
+      severity: alertResult.severity || alertResult.action?.severity || 'warning',
       acknowledged: false,
     };
     this.alerts.unshift(alertEntry);
@@ -405,6 +477,57 @@ export class RuleEvaluationService extends EventEmitter {
       this.alerts.pop();
     }
     this.stats.totalAlertsEmitted += 1;
+    return alertEntry;
+  }
+
+  /**
+   * Explicitly generates and records an alert, emitting 'alert' for live subscribers.
+   * @param {object} alertInput
+   * @returns {object}
+   */
+  generateAlert(alertInput) {
+    const now = new Date().toISOString();
+    const severity = (alertInput.severity || 'warning').toString().toLowerCase().trim();
+    const actionType = (alertInput.type || 'alert').toString().toLowerCase().trim();
+    const deviceId = alertInput.deviceId.toString().toUpperCase().trim();
+    const metric = alertInput.metric ? alertInput.metric.toString().trim() : 'manual';
+    const message =
+      alertInput.message?.trim() ||
+      `Alert triggered for ${deviceId}${metric ? ` (${metric})` : ''}`;
+
+    const entry = this._recordAlert({
+      matched: true,
+      triggered: true,
+      ruleId: alertInput.ruleId ? alertInput.ruleId.toString().toUpperCase().trim() : 'MANUAL_ALERT',
+      ruleName: alertInput.ruleName || 'Manual Alert',
+      deviceId,
+      metric,
+      value: alertInput.value ?? null,
+      operator: alertInput.operator || '==',
+      threshold: alertInput.threshold ?? null,
+      severity,
+      action: {
+        type: actionType,
+        severity,
+        message,
+      },
+      reason: alertInput.reason || message,
+      evaluatedAt: now,
+      telemetryTimestamp: alertInput.timestamp || now,
+    });
+
+    this.emit('alert', entry);
+    return entry;
+  }
+
+  /**
+   * Returns a single recorded alert by alertId.
+   * @param {string} alertId
+   * @returns {object|null}
+   */
+  getAlertById(alertId) {
+    if (!alertId) return null;
+    return this.alerts.find((a) => a.alertId === alertId) || null;
   }
 
   /**
@@ -413,8 +536,7 @@ export class RuleEvaluationService extends EventEmitter {
    * @returns {object|null}
    */
   acknowledgeAlert(alertId) {
-    if (!alertId) return null;
-    const found = this.alerts.find((a) => a.alertId === alertId);
+    const found = this.getAlertById(alertId);
     if (!found) return null;
     found.acknowledged = true;
     found.acknowledgedAt = new Date().toISOString();
@@ -451,6 +573,7 @@ export class RuleEvaluationService extends EventEmitter {
     const rulesToEvaluate = customRules || ruleService.getAll({ status: 'active', enabled: true });
 
     const relevantRules = rulesToEvaluate.filter((r) => {
+      if (!r || typeof r !== 'object') return true; // Keep invalid entries to isolate error cleanly
       if (r.enabled === false || (r.status && r.status !== 'active')) {
         return false;
       }
@@ -460,13 +583,36 @@ export class RuleEvaluationService extends EventEmitter {
 
     const results = [];
     for (const rule of relevantRules) {
-      const evalRes = this.evaluateRule(rule, telemetryRecord);
-      if (evalRes.matched && rule) {
-        rule.lastTriggeredAt = evalRes.evaluatedAt;
-        this._recordAlert(evalRes);
-        this.emit('alert', evalRes);
+      this.stats.totalEvaluations += 1;
+      try {
+        const evalRes = this.evaluateRule(rule, telemetryRecord);
+        if (evalRes.error) {
+          this._recordExecutionError(rule, telemetryRecord, new Error(evalRes.error));
+        }
+
+        if (evalRes.matched && rule) {
+          this.stats.totalMatches += 1;
+          rule.lastTriggeredAt = evalRes.evaluatedAt;
+          const recorded = this._recordAlert(evalRes);
+          this.emit('alert', recorded);
+          results.push(recorded);
+        } else {
+          this.stats.totalNonMatches += 1;
+          results.push(evalRes);
+        }
+      } catch (err) {
+        const recordedErr = this._recordExecutionError(rule, telemetryRecord, err);
+        results.push({
+          matched: false,
+          triggered: false,
+          ruleId: recordedErr.ruleId,
+          deviceId: telemetryRecord.deviceId,
+          metric: rule?.metric || 'unknown',
+          error: recordedErr.message,
+          reason: `Execution failed: ${recordedErr.message}`,
+          evaluatedAt: recordedErr.timestamp,
+        });
       }
-      results.push(evalRes);
     }
 
     return results;
@@ -479,6 +625,7 @@ export class RuleEvaluationService extends EventEmitter {
    * @param {string} [filter.deviceId]
    * @param {string} [filter.ruleId]
    * @param {string} [filter.severity]
+   * @param {boolean|string} [filter.acknowledged]
    * @param {number} [filter.limit=50]
    * @returns {Array<EvaluationResult>}
    */
@@ -497,7 +644,15 @@ export class RuleEvaluationService extends EventEmitter {
 
     if (filter.severity) {
       const sev = filter.severity.trim().toLowerCase();
-      result = result.filter((a) => a.action?.severity?.toLowerCase() === sev);
+      result = result.filter((a) => (a.severity || a.action?.severity || '').toLowerCase() === sev);
+    }
+
+    if (filter.acknowledged !== undefined && filter.acknowledged !== null && filter.acknowledged !== '') {
+      const targetAck =
+        typeof filter.acknowledged === 'boolean'
+          ? filter.acknowledged
+          : filter.acknowledged.toString().toLowerCase() === 'true';
+      result = result.filter((a) => Boolean(a.acknowledged) === targetAck);
     }
 
     const limit = filter.limit ? Math.min(Math.max(1, Number(filter.limit)), 1000) : 50;
@@ -505,16 +660,47 @@ export class RuleEvaluationService extends EventEmitter {
   }
 
   /**
+   * Returns alert counts broken down by acknowledgment status and severity.
+   */
+  getAlertStats() {
+    const bySeverity = { critical: 0, warning: 0, info: 0 };
+    let acknowledgedCount = 0;
+
+    for (const alert of this.alerts) {
+      const sev = (alert.severity || alert.action?.severity || 'warning').toLowerCase();
+      bySeverity[sev] = (bySeverity[sev] || 0) + 1;
+      if (alert.acknowledged) acknowledgedCount += 1;
+    }
+
+    return {
+      totalAlerts: this.alerts.length,
+      acknowledgedCount,
+      unacknowledgedCount: this.alerts.length - acknowledgedCount,
+      bySeverity,
+      engine: this.getStats(),
+    };
+  }
+
+  /**
+   * Returns recorded rule execution errors.
+   */
+  getExecutionErrors() {
+    return [...this.executionErrors];
+  }
+
+  /**
    * Clears the in-memory alerts ring buffer and resets counters.
    */
   clearAlerts() {
     this.alerts = [];
+    this.executionErrors = [];
     this.rollingWindows.clear();
     this.stats = {
       totalEvaluations: 0,
       totalMatches: 0,
       totalNonMatches: 0,
       totalAlertsEmitted: 0,
+      totalExecutionErrors: 0,
     };
   }
 
