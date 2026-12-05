@@ -10,6 +10,7 @@ const pendingWrites = new Set();
 const writeErrors = [];
 const persistedTelemetryRecords = new WeakSet();
 const persistedDeviceRecords = new WeakSet();
+const persistedRuleRecords = new WeakSet();
 let listenersInitialized = false;
 
 /**
@@ -263,7 +264,10 @@ export async function initializePersistence() {
     });
   }
 
-  const saveRule = (rule) => {
+  const saveRuleListener = (rule) => {
+    if (persistedRuleRecords.has(rule)) {
+      return;
+    }
     scheduleWrite(() =>
       Rule.findOneAndUpdate(
         { ruleId: rule.ruleId },
@@ -274,9 +278,12 @@ export async function initializePersistence() {
   };
 
   if (!listenersInitialized) {
-    ruleService.on('ruleCreated', saveRule);
-    ruleService.on('ruleUpdated', saveRule);
+    ruleService.on('ruleCreated', saveRuleListener);
+    ruleService.on('ruleUpdated', saveRuleListener);
     ruleService.on('ruleDeleted', (rule) => {
+      if (persistedRuleRecords.has(rule)) {
+        return;
+      }
       scheduleWrite(() => Rule.deleteOne({ ruleId: rule.ruleId }));
     });
     listenersInitialized = true;
@@ -618,7 +625,10 @@ export async function updateDeviceInDB(deviceId, updateData) {
   if (isDatabaseConnected()) {
     const updatePayload = {};
     if (updateData.name !== undefined) updatePayload.name = updateData.name.trim();
-    if (updateData.type !== undefined) updatePayload.deviceType = updateData.type.trim();
+    if (updateData.type !== undefined) {
+      const trimmedType = updateData.type.trim();
+      if (trimmedType) updatePayload.deviceType = trimmedType;
+    }
     if (updateData.unit !== undefined) updatePayload.unit = updateData.unit.trim();
     if (updateData.status !== undefined) updatePayload.status = updateData.status.toLowerCase().trim();
     if (updateData.location !== undefined) updatePayload.location = updateData.location;
@@ -695,4 +705,246 @@ export async function getDeviceStatsFromDB() {
     devicesOffline: offline,
     byType,
   };
+}
+
+/**
+ * Converts a Mongoose Rule document into a clean API rule object.
+ * @param {object} doc
+ * @returns {object}
+ */
+function toRuleRecord(doc) {
+  return {
+    ruleId: doc.ruleId,
+    name: doc.name,
+    description: doc.description || '',
+    deviceId: doc.deviceId,
+    metric: doc.metric,
+    condition: {
+      operator: doc.condition?.operator || '>',
+      threshold: Number(doc.condition?.threshold ?? 0),
+      window: doc.condition?.window || { type: 'none', size: 1 },
+    },
+    action: {
+      type: doc.action?.type || 'alert',
+      severity: doc.action?.severity || 'warning',
+      message: doc.action?.message || `${doc.name} triggered`,
+    },
+    status: doc.status || 'active',
+    enabled: doc.enabled !== undefined ? Boolean(doc.enabled) : doc.status !== 'disabled',
+    lastTriggeredAt: doc.lastTriggeredAt ? new Date(doc.lastTriggeredAt).toISOString() : null,
+    createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : new Date().toISOString(),
+    updatedAt: doc.updatedAt ? new Date(doc.updatedAt).toISOString() : new Date().toISOString(),
+  };
+}
+
+/**
+ * Creates a rule in MongoDB (when connected) and syncs ruleService cache.
+ * @param {object} ruleData
+ * @returns {Promise<object>}
+ */
+export async function saveRuleToDB(ruleData) {
+  if (!isDatabaseConnected()) {
+    return ruleService.create(ruleData);
+  }
+
+  const rawId = ruleData.ruleId || ruleData.id || ruleService.generateRuleId();
+  const normalizedId = rawId.toString().toUpperCase().trim();
+
+  const existing = await Rule.findOne({ ruleId: normalizedId }).lean();
+  if (existing) {
+    const err = new Error(`Rule with ID "${normalizedId}" already exists`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const isEnabled =
+    ruleData.enabled !== undefined
+      ? Boolean(ruleData.enabled)
+      : ruleData.status
+        ? ruleData.status.toLowerCase() === 'active'
+        : true;
+
+  const docPayload = {
+    ruleId: normalizedId,
+    name: ruleData.name.trim(),
+    description: ruleData.description ? ruleData.description.trim() : '',
+    deviceId: ruleData.deviceId.trim().toUpperCase(),
+    metric: ruleData.metric.trim(),
+    condition: {
+      operator: ruleData.condition.operator.trim(),
+      threshold: Number(ruleData.condition.threshold),
+      window: ruleData.condition.window || { type: 'none', size: 1 },
+    },
+    action: {
+      type: ruleData.action?.type ? ruleData.action.type.trim().toLowerCase() : 'alert',
+      severity: ruleData.action?.severity ? ruleData.action.severity.trim().toLowerCase() : 'warning',
+      message: ruleData.action?.message ? ruleData.action.message.trim() : `${ruleData.name} triggered`,
+    },
+    status: isEnabled ? 'active' : 'disabled',
+    enabled: isEnabled,
+    lastTriggeredAt: null,
+  };
+
+  const created = await Rule.create(docPayload);
+  const record = toRuleRecord(created);
+  persistedRuleRecords.add(record);
+  ruleService.rules.set(normalizedId, record);
+  ruleService.emit('ruleCreated', record);
+  return record;
+}
+
+/**
+ * Retrieves rules matching optional filters from MongoDB or in-memory ruleService.
+ * @param {object} [filter]
+ * @returns {Promise<Array<object>>}
+ */
+export async function getRulesFromDB(filter = {}) {
+  if (!isDatabaseConnected()) {
+    return ruleService.getAll(filter);
+  }
+
+  const query = {};
+  if (filter.deviceId) {
+    const targetDevice = filter.deviceId.toUpperCase().trim();
+    query.$or = [{ deviceId: targetDevice }, { deviceId: '*' }];
+  }
+  if (filter.status) {
+    query.status = filter.status.toLowerCase().trim();
+  }
+  if (filter.enabled !== undefined && filter.enabled !== null && filter.enabled !== '') {
+    query.enabled =
+      typeof filter.enabled === 'boolean'
+        ? filter.enabled
+        : filter.enabled.toString().toLowerCase() === 'true';
+  }
+  if (filter.metric) {
+    query.metric = new RegExp(`^${escapeRegExp(filter.metric.trim())}$`, 'i');
+  }
+  if (filter.severity) {
+    query['action.severity'] = filter.severity.toLowerCase().trim();
+  }
+  if (filter.search) {
+    const q = escapeRegExp(filter.search.trim());
+    const searchCond = [
+      { name: new RegExp(q, 'i') },
+      { ruleId: new RegExp(q, 'i') },
+      { description: new RegExp(q, 'i') },
+      { deviceId: new RegExp(q, 'i') },
+      { metric: new RegExp(q, 'i') },
+    ];
+    query.$and = query.$and ? [...query.$and, { $or: searchCond }] : [{ $or: searchCond }];
+  }
+
+  const docs = await Rule.find(query).sort({ ruleId: 1 }).lean();
+  const records = docs.map(toRuleRecord);
+  for (const r of records) {
+    ruleService.rules.set(r.ruleId.toUpperCase(), r);
+  }
+  return records;
+}
+
+/**
+ * Retrieves a single rule by ruleId from MongoDB or in-memory ruleService.
+ * @param {string} id
+ * @returns {Promise<object|null>}
+ */
+export async function getRuleByIdFromDB(id) {
+  if (!id) return null;
+  const normalizedId = id.toString().toUpperCase().trim();
+
+  if (!isDatabaseConnected()) {
+    return ruleService.getById(normalizedId);
+  }
+
+  const doc = await Rule.findOne({ ruleId: normalizedId }).lean();
+  if (!doc) return null;
+  const record = toRuleRecord(doc);
+  ruleService.rules.set(normalizedId, record);
+  return record;
+}
+
+/**
+ * Updates an existing rule in MongoDB and syncs in-memory cache.
+ * @param {string} id
+ * @param {object} updateData
+ * @returns {Promise<object|null>}
+ */
+export async function updateRuleInDB(id, updateData) {
+  if (!id) return null;
+  const normalizedId = id.toString().toUpperCase().trim();
+
+  if (!isDatabaseConnected()) {
+    return ruleService.update(normalizedId, updateData);
+  }
+
+  const existing = await getRuleByIdFromDB(normalizedId);
+  if (!existing) return null;
+
+  const isEnabled =
+    updateData.enabled !== undefined
+      ? Boolean(updateData.enabled)
+      : updateData.status !== undefined
+        ? updateData.status.toLowerCase() === 'active'
+        : existing.enabled;
+
+  const updatePayload = {
+    name: updateData.name !== undefined ? updateData.name.trim() : existing.name,
+    description:
+      updateData.description !== undefined ? updateData.description.trim() : existing.description,
+    deviceId:
+      updateData.deviceId !== undefined
+        ? updateData.deviceId.trim().toUpperCase()
+        : existing.deviceId,
+    metric: updateData.metric !== undefined ? updateData.metric.trim() : existing.metric,
+    condition: {
+      ...existing.condition,
+      ...(updateData.condition || {}),
+      threshold:
+        updateData.condition?.threshold !== undefined
+          ? Number(updateData.condition.threshold)
+          : existing.condition.threshold,
+    },
+    action: {
+      ...existing.action,
+      ...(updateData.action || {}),
+    },
+    status: isEnabled ? 'active' : 'disabled',
+    enabled: isEnabled,
+  };
+
+  const doc = await Rule.findOneAndUpdate(
+    { ruleId: normalizedId },
+    { $set: updatePayload },
+    { new: true, runValidators: true }
+  ).lean();
+
+  if (!doc) return null;
+  const record = toRuleRecord(doc);
+  persistedRuleRecords.add(record);
+  ruleService.rules.set(normalizedId, record);
+  ruleService.emit('ruleUpdated', record);
+  return record;
+}
+
+/**
+ * Deletes a rule from MongoDB and removes it from in-memory cache.
+ * @param {string} id
+ * @returns {Promise<object|null>}
+ */
+export async function deleteRuleFromDB(id) {
+  if (!id) return null;
+  const normalizedId = id.toString().toUpperCase().trim();
+
+  if (!isDatabaseConnected()) {
+    return ruleService.delete(normalizedId);
+  }
+
+  const existing = await getRuleByIdFromDB(normalizedId);
+  if (!existing) return null;
+
+  await Rule.deleteOne({ ruleId: normalizedId });
+  ruleService.rules.delete(normalizedId);
+  persistedRuleRecords.add(existing);
+  ruleService.emit('ruleDeleted', existing);
+  return existing;
 }

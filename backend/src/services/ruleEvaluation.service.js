@@ -32,6 +32,12 @@ export class RuleEvaluationService extends EventEmitter {
     this.alerts = [];
 
     /**
+     * Rolling telemetry metric windows keyed by "DEVICEID:metric".
+     * @type {Map<string, Array<number>>}
+     */
+    this.rollingWindows = new Map();
+
+    /**
      * Operational statistics counter.
      */
     this.stats = {
@@ -161,6 +167,80 @@ export class RuleEvaluationService extends EventEmitter {
   }
 
   /**
+   * Extracts a finite numeric metric value from a telemetry record,
+   * supporting flat keys, nested metrics, case-insensitive lookup, and numeric strings.
+   * @private
+   */
+  _extractMetricValue(telemetryRecord, metricName) {
+    if (!telemetryRecord || !metricName) return undefined;
+
+    let raw = telemetryRecord[metricName];
+    if (raw === undefined && telemetryRecord.metrics && typeof telemetryRecord.metrics === 'object') {
+      raw = telemetryRecord.metrics[metricName];
+    }
+
+    if (raw === undefined) {
+      const targetLower = metricName.toLowerCase();
+      if (telemetryRecord.metrics && typeof telemetryRecord.metrics === 'object') {
+        for (const [k, v] of Object.entries(telemetryRecord.metrics)) {
+          if (k.toLowerCase() === targetLower) {
+            raw = v;
+            break;
+          }
+        }
+      }
+    }
+
+    if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
+      return Number(raw);
+    }
+
+    return raw;
+  }
+
+  /**
+   * Records a metric reading into the rolling window and computes window aggregation
+   * when the rule defines a sliding window (type: 'avg' | 'min' | 'max', size > 1).
+   * @private
+   */
+  _computeEvaluatedValue(rule, deviceId, rawValue) {
+    const windowCfg = rule.condition?.window;
+    const windowType = (windowCfg?.type || 'none').toLowerCase();
+    const windowSize = Number(windowCfg?.size) || 1;
+
+    if (!windowCfg || windowType === 'none' || windowSize <= 1) {
+      return {
+        evaluatedValue: rawValue,
+        aggregationType: 'none',
+        windowSize: 1,
+      };
+    }
+
+    const key = `${(deviceId || '').toUpperCase().trim()}:${rule.metric.toLowerCase().trim()}`;
+    const samples = this.rollingWindows.get(key) || [];
+    samples.push(rawValue);
+    if (samples.length > Math.min(windowSize, 100)) {
+      samples.shift();
+    }
+    this.rollingWindows.set(key, samples);
+
+    let evaluatedValue = rawValue;
+    if (windowType === 'avg') {
+      evaluatedValue = samples.reduce((acc, v) => acc + v, 0) / samples.length;
+    } else if (windowType === 'min') {
+      evaluatedValue = Math.min(...samples);
+    } else if (windowType === 'max') {
+      evaluatedValue = Math.max(...samples);
+    }
+
+    return {
+      evaluatedValue: Number(evaluatedValue.toFixed(4)),
+      aggregationType: windowType,
+      windowSize: samples.length,
+    };
+  }
+
+  /**
    * Evaluates a single rule against a telemetry record.
    *
    * @param {object} rule - Saved rule object
@@ -208,18 +288,8 @@ export class RuleEvaluationService extends EventEmitter {
       };
     }
 
-    // Extract metric value (checks top-level then record.metrics object)
-    let metricValue = telemetryRecord[rule.metric];
-    if (metricValue === undefined && telemetryRecord.metrics) {
-      metricValue = telemetryRecord.metrics[rule.metric];
-    }
-    if (
-      typeof metricValue === 'string' &&
-      metricValue.trim() !== '' &&
-      Number.isFinite(Number(metricValue))
-    ) {
-      metricValue = Number(metricValue);
-    }
+    // Extract metric value (checks top-level, nested metrics, case-insensitive keys, numeric strings)
+    const metricValue = this._extractMetricValue(telemetryRecord, rule.metric);
 
     if (metricValue === undefined || metricValue === null || typeof metricValue !== 'number' || !Number.isFinite(metricValue)) {
       return {
@@ -238,13 +308,24 @@ export class RuleEvaluationService extends EventEmitter {
       };
     }
 
+    const { evaluatedValue, aggregationType, windowSize } = this._computeEvaluatedValue(
+      rule,
+      telemetryDeviceId,
+      metricValue
+    );
+
     const operator = rule.condition?.operator || '==';
     const threshold = Number(rule.condition?.threshold);
-    const matched = this.evaluateCondition(metricValue, operator, threshold);
+    const matched = this.evaluateCondition(evaluatedValue, operator, threshold);
+
+    const valueDesc =
+      aggregationType !== 'none'
+        ? `${aggregationType}(${rule.metric})=${evaluatedValue} over ${windowSize} samples`
+        : `${rule.metric} (${evaluatedValue})`;
 
     const reason = matched
-      ? `Condition matched: ${rule.metric} (${metricValue}) ${operator} ${threshold}`
-      : `Condition not matched: ${rule.metric} (${metricValue}) does not satisfy ${operator} ${threshold}`;
+      ? `Condition matched: ${valueDesc} ${operator} ${threshold}`
+      : `Condition not matched: ${valueDesc} does not satisfy ${operator} ${threshold}`;
 
     const result = {
       matched,
@@ -253,7 +334,10 @@ export class RuleEvaluationService extends EventEmitter {
       ruleName: rule.name,
       deviceId: telemetryRecord.deviceId || rule.deviceId,
       metric: rule.metric,
-      value: metricValue,
+      value: evaluatedValue,
+      rawValue: metricValue,
+      aggregationType,
+      windowSize,
       operator,
       threshold,
       severity: matched ? rule.action?.severity || 'warning' : null,
@@ -311,11 +395,30 @@ export class RuleEvaluationService extends EventEmitter {
    * @param {EvaluationResult} alertResult
    */
   _recordAlert(alertResult) {
-    this.alerts.unshift(alertResult);
+    const alertEntry = {
+      ...alertResult,
+      alertId: alertResult.alertId || `ALERT_${Date.now()}_${this.stats.totalAlertsEmitted + 1}`,
+      acknowledged: false,
+    };
+    this.alerts.unshift(alertEntry);
     if (this.alerts.length > this.maxAlerts) {
       this.alerts.pop();
     }
     this.stats.totalAlertsEmitted += 1;
+  }
+
+  /**
+   * Marks an alert as acknowledged by alertId.
+   * @param {string} alertId
+   * @returns {object|null}
+   */
+  acknowledgeAlert(alertId) {
+    if (!alertId) return null;
+    const found = this.alerts.find((a) => a.alertId === alertId);
+    if (!found) return null;
+    found.acknowledged = true;
+    found.acknowledgedAt = new Date().toISOString();
+    return found;
   }
 
   /**
@@ -406,6 +509,7 @@ export class RuleEvaluationService extends EventEmitter {
    */
   clearAlerts() {
     this.alerts = [];
+    this.rollingWindows.clear();
     this.stats = {
       totalEvaluations: 0,
       totalMatches: 0,

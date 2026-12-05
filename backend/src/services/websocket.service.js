@@ -1,6 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
+import { validateTelemetryPayload } from '../middleware/validateTelemetry.js';
 import { deviceService } from './device.service.js';
+import {
+  getTelemetryHistoryFromDB,
+  saveTelemetry,
+  saveTelemetryBatch,
+} from './persistence.service.js';
 import { ruleEvaluationService } from './ruleEvaluation.service.js';
 import { telemetryService } from './telemetry.service.js';
 
@@ -23,6 +29,8 @@ export class WebSocketService extends EventEmitter {
       totalTelemetryBroadcasts: 0,
       totalAlertBroadcasts: 0,
       totalDeviceStatusBroadcasts: 0,
+      totalIngestedViaWs: 0,
+      totalHistoryQueriesViaWs: 0,
     };
 
     this._boundTelemetryListener = null;
@@ -85,16 +93,18 @@ export class WebSocketService extends EventEmitter {
     ws.subscribedDeviceId = null;
     ws.subscribedDeviceIds = new Set();
     ws.subscribedEvents = null;
+    ws.subscribedMetrics = null;
     ws.connectedAt = new Date().toISOString();
     ws.remoteAddress = req?.socket?.remoteAddress || 'unknown';
 
-    // Support initial URL query subscriptions, e.g. /ws?deviceId=TURBINE_001 or ?deviceIds=A,B
+    // Support initial URL query subscriptions, e.g. /ws?deviceId=TURBINE_001&metrics=temperature
     if (req?.url) {
       try {
         const parsedUrl = new URL(req.url, 'http://localhost');
         const singleId = parsedUrl.searchParams.get('deviceId');
         const multiIds = parsedUrl.searchParams.get('deviceIds');
         const eventsParam = parsedUrl.searchParams.get('events');
+        const metricsParam = parsedUrl.searchParams.get('metrics');
 
         if (singleId && singleId.trim() && singleId.trim() !== '*') {
           const normalized = singleId.trim().toUpperCase();
@@ -121,6 +131,17 @@ export class WebSocketService extends EventEmitter {
           );
           if (evSet.size > 0) {
             ws.subscribedEvents = evSet;
+          }
+        }
+        if (metricsParam) {
+          const metricSet = new Set(
+            metricsParam
+              .split(',')
+              .map((m) => m.trim().toLowerCase())
+              .filter(Boolean)
+          );
+          if (metricSet.size > 0) {
+            ws.subscribedMetrics = metricSet;
           }
         }
       } catch {
@@ -161,6 +182,7 @@ export class WebSocketService extends EventEmitter {
             ? Array.from(ws.subscribedDeviceIds)
             : ['*'],
         events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+        metrics: ws.subscribedMetrics ? Array.from(ws.subscribedMetrics) : ['*'],
       },
       timestamp: new Date().toISOString(),
     });
@@ -170,7 +192,7 @@ export class WebSocketService extends EventEmitter {
 
   /**
    * Processes incoming messages from a connected client.
-   * Supports: ping, subscribe, unsubscribe, get_latest, get_stats.
+   * Supports: ping, subscribe, unsubscribe, get_latest, get_history, get_stats, ingest/telemetry.
    * @private
    * @param {WebSocket} ws
    * @param {string|Buffer} rawMessage
@@ -206,6 +228,12 @@ export class WebSocketService extends EventEmitter {
             );
             ws.subscribedEvents = evSet.size > 0 ? evSet : null;
           }
+          if (Array.isArray(parsed.metrics)) {
+            const metricSet = new Set(
+              parsed.metrics.map((m) => String(m).trim().toLowerCase()).filter(Boolean)
+            );
+            ws.subscribedMetrics = metricSet.size > 0 ? metricSet : null;
+          }
 
           if (Array.isArray(parsed.deviceIds)) {
             ws.subscribedDeviceIds.clear();
@@ -231,6 +259,7 @@ export class WebSocketService extends EventEmitter {
               deviceIds: subscribedList,
               deviceId: ws.subscribedDeviceId || '*',
               events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+              metrics: ws.subscribedMetrics ? Array.from(ws.subscribedMetrics) : ['*'],
               message: `Subscribed to telemetry stream for: ${subscribedList.join(', ')}`,
               timestamp: new Date().toISOString(),
             });
@@ -245,6 +274,7 @@ export class WebSocketService extends EventEmitter {
               deviceId: normalized,
               deviceIds: [normalized],
               events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+              metrics: ws.subscribedMetrics ? Array.from(ws.subscribedMetrics) : ['*'],
               message: `Subscribed to telemetry for device "${normalized}"`,
               timestamp: new Date().toISOString(),
             });
@@ -257,6 +287,7 @@ export class WebSocketService extends EventEmitter {
               deviceId: '*',
               deviceIds: ['*'],
               events: ws.subscribedEvents ? Array.from(ws.subscribedEvents) : ['*'],
+              metrics: ws.subscribedMetrics ? Array.from(ws.subscribedMetrics) : ['*'],
               message: 'Subscribed to all devices telemetry stream',
               timestamp: new Date().toISOString(),
             });
@@ -277,6 +308,7 @@ export class WebSocketService extends EventEmitter {
             ws.subscribedDeviceIds.clear();
             ws.subscribedDeviceId = null;
             ws.subscribedEvents = null;
+            ws.subscribedMetrics = null;
           }
 
           this._send(ws, {
@@ -291,6 +323,11 @@ export class WebSocketService extends EventEmitter {
           });
           break;
 
+        case 'ingest':
+        case 'telemetry':
+          this._handleWsTelemetryIngest(ws, parsed);
+          break;
+
         case 'get_latest':
         case 'snapshot':
           {
@@ -302,6 +339,11 @@ export class WebSocketService extends EventEmitter {
               timestamp: new Date().toISOString(),
             });
           }
+          break;
+
+        case 'get_history':
+        case 'history':
+          this._handleWsHistoryQuery(ws, parsed);
           break;
 
         case 'get_stats':
@@ -344,6 +386,112 @@ export class WebSocketService extends EventEmitter {
           timestamp: new Date().toISOString(),
         });
       }
+    }
+  }
+
+  /**
+   * Handles bidirectional telemetry ingestion received over WebSocket.
+   * @private
+   * @param {WebSocket} ws
+   * @param {object} parsed
+   */
+  async _handleWsTelemetryIngest(ws, parsed) {
+    try {
+      let rawPayload = parsed.data ?? parsed.payload ?? parsed.batch;
+      if (rawPayload === undefined) {
+        const cloned = { ...parsed };
+        delete cloned.action;
+        delete cloned.type;
+        delete cloned.event;
+        delete cloned.requestId;
+        rawPayload = cloned;
+      }
+
+      const validation = validateTelemetryPayload(rawPayload);
+      if (!validation.valid) {
+        this._send(ws, {
+          event: 'error',
+          type: 'error',
+          requestId: parsed.requestId || null,
+          message: validation.message,
+          details: validation.errors,
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (validation.isBatch) {
+        const records = await saveTelemetryBatch(validation.data);
+        this.stats.totalIngestedViaWs += records.length;
+        this._send(ws, {
+          event: 'ingested',
+          type: 'ack',
+          requestId: parsed.requestId || null,
+          count: records.length,
+          data: records,
+          timestamp: new Date().toISOString(),
+        });
+      } else {
+        const record = await saveTelemetry(validation.data);
+        this.stats.totalIngestedViaWs += 1;
+        this._send(ws, {
+          event: 'ingested',
+          type: 'ack',
+          requestId: parsed.requestId || null,
+          count: 1,
+          data: record,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      this._send(ws, {
+        event: 'error',
+        type: 'error',
+        requestId: parsed.requestId || null,
+        message: err.message || 'Failed to ingest telemetry over WebSocket',
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
+  /**
+   * Handles telemetry history queries over WebSocket.
+   * @private
+   * @param {WebSocket} ws
+   * @param {object} parsed
+   */
+  async _handleWsHistoryQuery(ws, parsed) {
+    try {
+      const result = await getTelemetryHistoryFromDB({
+        deviceId: parsed.deviceId,
+        metric: parsed.metric,
+        sort: parsed.sort || 'desc',
+        limit: parsed.limit || 50,
+        page: parsed.page || 1,
+      });
+      this.stats.totalHistoryQueriesViaWs += 1;
+      this._send(ws, {
+        event: 'history',
+        type: 'history',
+        requestId: parsed.requestId || null,
+        count: result.records.length,
+        pagination: {
+          total: result.total,
+          page: result.page,
+          limit: result.limit,
+          totalPages: result.totalPages,
+        },
+        data: result.records,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      this._send(ws, {
+        event: 'error',
+        type: 'error',
+        requestId: parsed.requestId || null,
+        message: err.message || 'Failed to fetch telemetry history',
+        timestamp: new Date().toISOString(),
+      });
     }
   }
 
@@ -490,6 +638,14 @@ export class WebSocketService extends EventEmitter {
           const matchedSet = ws.subscribedDeviceIds?.has(targetKey);
           const matchedSingle = ws.subscribedDeviceId === targetKey;
           if (!matchedSet && !matchedSingle) {
+            continue;
+          }
+        }
+
+        if (event === 'telemetry' && ws.subscribedMetrics && ws.subscribedMetrics.size > 0) {
+          const recordMetrics = Object.keys(data?.metrics || {}).map((m) => m.toLowerCase());
+          const hasMatchingMetric = recordMetrics.some((m) => ws.subscribedMetrics.has(m));
+          if (!hasMatchingMetric) {
             continue;
           }
         }

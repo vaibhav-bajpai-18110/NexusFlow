@@ -106,22 +106,42 @@ export function validateSingleTelemetry(item, itemPrefix = '') {
   let normalizedSensorId = null;
   const rawSensorId = item.sensorId ?? item.sensor_id;
   if (rawSensorId !== undefined && rawSensorId !== null) {
+    const sensorIdField = itemPrefix ? `${itemPrefix}.sensorId` : 'sensorId';
     if (typeof rawSensorId !== 'string' && typeof rawSensorId !== 'number') {
       errors.push({
-        field: itemPrefix ? `${itemPrefix}.sensorId` : 'sensorId',
+        field: sensorIdField,
         message: 'sensorId must be a string or number',
       });
     } else {
-      normalizedSensorId = String(rawSensorId).trim();
+      const trimmedSensor = String(rawSensorId).trim();
+      if (trimmedSensor.length === 0) {
+        errors.push({
+          field: sensorIdField,
+          message: 'sensorId cannot be empty',
+        });
+      } else if (trimmedSensor.length > 100) {
+        errors.push({
+          field: sensorIdField,
+          message: 'sensorId cannot exceed 100 characters',
+        });
+      } else {
+        normalizedSensorId = trimmedSensor;
+      }
     }
   }
 
   let normalizedUnit = '';
   if (item.unit !== undefined && item.unit !== null) {
+    const unitField = itemPrefix ? `${itemPrefix}.unit` : 'unit';
     if (typeof item.unit !== 'string') {
       errors.push({
-        field: itemPrefix ? `${itemPrefix}.unit` : 'unit',
+        field: unitField,
         message: 'unit must be a string',
+      });
+    } else if (item.unit.trim().length > 20) {
+      errors.push({
+        field: unitField,
+        message: 'unit cannot exceed 20 characters',
       });
     } else {
       normalizedUnit = item.unit.trim();
@@ -276,18 +296,28 @@ export function validateSingleTelemetry(item, itemPrefix = '') {
 }
 
 /**
- * Express middleware to validate telemetry ingestion requests.
- * Supports both a single telemetry JSON object and an array of objects.
+ * Validates either a single telemetry payload or a batch payload (array or { batch } / { data }).
+ * Shared by HTTP Express middleware and WebSocket real-time ingestion.
+ * @param {unknown} body
+ * @returns {{ valid: boolean, isBatch: boolean, message?: string, errors?: Array, data?: object|Array }}
  */
-export function validateTelemetry(req, _res, next) {
-  const body = req.body;
-
+export function validateTelemetryPayload(body) {
   if (!body || (typeof body === 'object' && Object.keys(body).length === 0 && !Array.isArray(body))) {
-    return next(
-      new AppError('Request body cannot be empty', 400, [
-        { field: 'body', message: 'Request body must contain telemetry data' },
-      ])
-    );
+    return {
+      valid: false,
+      isBatch: false,
+      message: 'Request body cannot be empty',
+      errors: [{ field: 'body', message: 'Request body must contain telemetry data' }],
+    };
+  }
+
+  if (body && typeof body === 'object' && !Array.isArray(body) && body.batch !== undefined && !Array.isArray(body.batch)) {
+    return {
+      valid: false,
+      isBatch: true,
+      message: 'Validation failed for batch telemetry data',
+      errors: [{ field: 'batch', message: 'batch must be an array of telemetry records' }],
+    };
   }
 
   const rawBatch = Array.isArray(body)
@@ -300,19 +330,21 @@ export function validateTelemetry(req, _res, next) {
 
   if (rawBatch !== null) {
     if (rawBatch.length === 0) {
-      return next(
-        new AppError('Telemetry batch array cannot be empty', 400, [
-          { field: 'body', message: 'Batch telemetry array must contain at least one item' },
-        ])
-      );
+      return {
+        valid: false,
+        isBatch: true,
+        message: 'Telemetry batch array cannot be empty',
+        errors: [{ field: 'body', message: 'Batch telemetry array must contain at least one item' }],
+      };
     }
 
     if (rawBatch.length > 500) {
-      return next(
-        new AppError('Telemetry batch exceeds maximum allowed limit of 500 items', 400, [
-          { field: 'body', message: 'Max batch limit is 500 items' },
-        ])
-      );
+      return {
+        valid: false,
+        isBatch: true,
+        message: 'Telemetry batch exceeds maximum allowed limit of 500 items',
+        errors: [{ field: 'body', message: 'Max batch limit is 500 items' }],
+      };
     }
 
     const allErrors = [];
@@ -328,20 +360,41 @@ export function validateTelemetry(req, _res, next) {
     }
 
     if (allErrors.length > 0) {
-      return next(new AppError('Validation failed for batch telemetry data', 400, allErrors));
+      return {
+        valid: false,
+        isBatch: true,
+        message: 'Validation failed for batch telemetry data',
+        errors: allErrors,
+      };
     }
 
-    req.isBatchTelemetry = true;
-    req.validatedTelemetry = normalizedList;
-    return next();
+    return { valid: true, isBatch: true, data: normalizedList };
   }
 
   const result = validateSingleTelemetry(body);
   if (!result.valid) {
-    return next(new AppError('Validation failed for telemetry data', 400, result.errors));
+    return {
+      valid: false,
+      isBatch: false,
+      message: 'Validation failed for telemetry data',
+      errors: result.errors,
+    };
   }
 
-  req.isBatchTelemetry = false;
-  req.validatedTelemetry = result.normalized;
+  return { valid: true, isBatch: false, data: result.normalized };
+}
+
+/**
+ * Express middleware to validate telemetry ingestion requests.
+ * Supports both a single telemetry JSON object and an array of objects.
+ */
+export function validateTelemetry(req, _res, next) {
+  const result = validateTelemetryPayload(req.body);
+  if (!result.valid) {
+    return next(new AppError(result.message, 400, result.errors));
+  }
+
+  req.isBatchTelemetry = result.isBatch;
+  req.validatedTelemetry = result.data;
   return next();
 }

@@ -482,4 +482,77 @@ describe('RxJS Rule Evaluation Service (Task 8)', () => {
       assert.ok(services.ruleEvaluationService);
     });
   });
+
+  // =========================================================================
+  // 7. Sliding Window Aggregation, Case-Insensitive Metrics & Alert Ack (Task 16)
+  // =========================================================================
+  describe('Rolling Window Evaluation & Alert Acknowledgment (Task 16)', () => {
+    it('evaluates rolling avg window condition over consecutive readings', () => {
+      const service = new RuleEvaluationService();
+      const windowRule = {
+        ruleId: 'RULE_AVG_TEMP',
+        name: 'Rolling Avg Temperature',
+        deviceId: 'TURBINE_001',
+        metric: 'temperature',
+        condition: {
+          operator: '>',
+          threshold: 80,
+          window: { type: 'avg', size: 3 },
+        },
+        action: { type: 'alert', severity: 'warning', message: 'Avg high temp' },
+        enabled: true,
+        status: 'active',
+      };
+
+      const r1 = service.evaluateRule(windowRule, { deviceId: 'TURBINE_001', temperature: 70 });
+      assert.equal(r1.matched, false);
+      assert.equal(r1.value, 70);
+      assert.equal(r1.aggregationType, 'avg');
+      assert.equal(r1.windowSize, 1);
+
+      const r2 = service.evaluateRule(windowRule, { deviceId: 'TURBINE_001', temperature: 80 });
+      assert.equal(r2.matched, false);
+      assert.equal(r2.value, 75);
+      assert.equal(r2.windowSize, 2);
+
+      const r3 = service.evaluateRule(windowRule, { deviceId: 'TURBINE_001', temperature: 96 });
+      // (70 + 80 + 96) / 3 = 82 > 80 -> matched!
+      assert.equal(r3.matched, true);
+      assert.equal(r3.value, 82);
+      assert.equal(r3.rawValue, 96);
+      assert.equal(r3.windowSize, 3);
+    });
+
+    it('matches metrics case-insensitively and acknowledges triggered alerts', () => {
+      const service = new RuleEvaluationService();
+      const customRule = {
+        ruleId: 'RULE_CASE_01',
+        name: 'Case Insensitive Temp',
+        deviceId: 'TURBINE_001',
+        metric: 'temperature',
+        condition: { operator: '>=', threshold: 90 },
+        action: { type: 'alert', severity: 'critical' },
+        enabled: true,
+        status: 'active',
+      };
+
+      const evalResults = service.evaluateTelemetry(
+        { deviceId: 'TURBINE_001', metrics: { Temperature: '92.5' } },
+        [customRule]
+      );
+      assert.equal(evalResults.length, 1);
+      assert.equal(evalResults[0].matched, true);
+      assert.equal(evalResults[0].value, 92.5);
+
+      const alerts = service.getAlerts({ ruleId: 'RULE_CASE_01' });
+      assert.equal(alerts.length, 1);
+      assert.ok(alerts[0].alertId);
+      assert.equal(alerts[0].acknowledged, false);
+
+      const acked = service.acknowledgeAlert(alerts[0].alertId);
+      assert.ok(acked);
+      assert.equal(acked.acknowledged, true);
+      assert.ok(acked.acknowledgedAt);
+    });
+  });
 });

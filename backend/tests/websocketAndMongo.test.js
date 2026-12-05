@@ -570,4 +570,156 @@ describe('WebSocket & MongoDB CRUD Integration Verification (Task 12)', () => {
       ws.close();
     });
   });
+
+  // =========================================================================
+  // 6. Bidirectional WebSocket Telemetry Communication (Task 16)
+  // =========================================================================
+  describe('6. Bidirectional WebSocket Telemetry Ingestion, History & Metric Filters (Task 16)', () => {
+    it('ingests single telemetry via WS action: "ingest", returns ack, and broadcasts telemetry + alerts', async () => {
+      const wsSender = new WebSocket(wsUrl);
+      const wsListener = new WebSocket(wsUrl);
+      await Promise.all([
+        new Promise((resolve) => wsSender.on('open', resolve)),
+        new Promise((resolve) => wsListener.on('open', resolve)),
+      ]);
+
+      const ackPromise = new Promise((resolve) => {
+        wsSender.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'ingested') resolve(parsed);
+        });
+      });
+
+      const broadcastEvents = [];
+      wsListener.on('message', (data) => {
+        const parsed = JSON.parse(data.toString());
+        if (parsed.event === 'telemetry' || parsed.event === 'alert') {
+          broadcastEvents.push(parsed);
+        }
+      });
+
+      wsSender.send(
+        JSON.stringify({
+          action: 'ingest',
+          requestId: 'req-ws-1',
+          data: {
+            deviceId: 'TURBINE_001',
+            temperature: 94.5,
+          },
+        })
+      );
+
+      const ack = await ackPromise;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      assert.equal(ack.event, 'ingested');
+      assert.equal(ack.requestId, 'req-ws-1');
+      assert.equal(ack.count, 1);
+      assert.equal(ack.data.deviceId, 'TURBINE_001');
+      assert.equal(ack.data.temperature, 94.5);
+
+      const telemBroadcast = broadcastEvents.find((e) => e.event === 'telemetry');
+      const alertBroadcast = broadcastEvents.find((e) => e.event === 'alert');
+      assert.ok(telemBroadcast, 'Listener should receive telemetry broadcast');
+      assert.ok(alertBroadcast, 'Listener should receive rule alert broadcast');
+      assert.equal(alertBroadcast.data.value, 94.5);
+
+      wsSender.close();
+      wsListener.close();
+    });
+
+    it('supports batch telemetry ingestion and validation errors over WebSocket', async () => {
+      const ws = new WebSocket(wsUrl);
+      await new Promise((resolve) => ws.on('open', resolve));
+
+      const batchAckPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'ingested' && parsed.requestId === 'batch-1') resolve(parsed);
+        });
+      });
+
+      ws.send(
+        JSON.stringify({
+          action: 'ingest',
+          requestId: 'batch-1',
+          batch: [
+            { deviceId: 'TURBINE_001', temperature: 74.0 },
+            { deviceId: 'BOILER_004', temperature: 76.5 },
+          ],
+        })
+      );
+
+      const batchAck = await batchAckPromise;
+      assert.equal(batchAck.count, 2);
+      assert.equal(batchAck.data.length, 2);
+
+      const errPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'error' && parsed.requestId === 'bad-1') resolve(parsed);
+        });
+      });
+
+      ws.send(
+        JSON.stringify({
+          action: 'ingest',
+          requestId: 'bad-1',
+          data: { deviceId: 'TURBINE_001' },
+        })
+      );
+
+      const errRes = await errPromise;
+      assert.equal(errRes.event, 'error');
+      assert.ok(Array.isArray(errRes.details));
+
+      ws.close();
+    });
+
+    it('supports metric-level subscription filtering and get_history query over WebSocket', async () => {
+      const ws = new WebSocket(`${wsUrl}?metrics=pressure`);
+      await new Promise((resolve) => ws.on('open', resolve));
+
+      const receivedMetricsFrames = [];
+      ws.on('message', (data) => {
+        const parsed = JSON.parse(data.toString());
+        if (parsed.event === 'telemetry') {
+          receivedMetricsFrames.push(parsed);
+        }
+      });
+
+      // Emit telemetry with only vibration (filtered out) and with pressure (delivered)
+      await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'MOTOR_002', vibration: 1.7 }),
+      });
+      await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'PUMP_003', pressure: 48.2 }),
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      assert.equal(receivedMetricsFrames.length, 1);
+      assert.equal(receivedMetricsFrames[0].deviceId, 'PUMP_003');
+
+      const historyPromise = new Promise((resolve) => {
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString());
+          if (parsed.event === 'history') resolve(parsed);
+        });
+      });
+
+      ws.send(JSON.stringify({ action: 'get_history', deviceId: 'PUMP_003', limit: 10 }));
+      const historyMsg = await historyPromise;
+
+      assert.equal(historyMsg.event, 'history');
+      assert.equal(historyMsg.count, 1);
+      assert.equal(historyMsg.data[0].pressure, 48.2);
+
+      ws.close();
+    });
+  });
 });

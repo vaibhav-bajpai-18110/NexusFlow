@@ -619,5 +619,38 @@ describe('Telemetry Ingestion & Retrieval API (/api/telemetry)', () => {
       assert.ok(err);
       assert.match(err.message, /metrics must be a JSON object/);
     });
+
+    it('returns 400 for non-array batch envelope, empty sensorId, and oversized unit (Task 16)', async () => {
+      const badBatchRes = await client('/api/telemetry/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batch: 'not-an-array' }),
+      });
+      const badBatchBody = await badBatchRes.json();
+      assert.equal(badBatchRes.status, 400);
+      assert.ok(badBatchBody.details.some((d) => d.field === 'batch'));
+
+      const emptySensorRes = await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'TURBINE_001', sensorId: '   ', temperature: 80 }),
+      });
+      const emptySensorBody = await emptySensorRes.json();
+      assert.equal(emptySensorRes.status, 400);
+      assert.ok(emptySensorBody.details.some((d) => d.field === 'sensorId'));
+
+      const longUnitRes = await client('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'TURBINE_001',
+          temperature: 80,
+          unit: 'extremely_long_unit_name_exceeding_limit',
+        }),
+      });
+      const longUnitBody = await longUnitRes.json();
+      assert.equal(longUnitRes.status, 400);
+      assert.ok(longUnitBody.details.some((d) => d.field === 'unit'));
+    });
   });
 });

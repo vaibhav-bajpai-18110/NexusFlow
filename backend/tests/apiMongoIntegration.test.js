@@ -3,6 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 import mongoose from 'mongoose';
 import app from '../src/app.js';
 import Device from '../src/models/Device.js';
+import Rule from '../src/models/Rule.js';
 import Telemetry from '../src/models/Telemetry.js';
 import { deviceService } from '../src/services/device.service.js';
 import { ruleService } from '../src/services/rule.service.js';
@@ -371,6 +372,85 @@ describe('Device & Telemetry MongoDB Integration & Error Handling (Task 13)', ()
       assert.equal(res.status, 409);
       assert.equal(body.success, false);
       assert.match(body.message, /Duplicate value 'DUP_DEV_01'/);
+    });
+  });
+
+  describe('4. MongoDB-Connected Rule CRUD API Integration (Task 16)', () => {
+    it('creates, retrieves, updates, and deletes rules via MongoDB Rule model', async (t) => {
+      simulateConnectedDB(t, readyStateDescriptor);
+
+      const originalRuleFindOne = Rule.findOne;
+      const originalRuleCreate = Rule.create;
+      const originalRuleFind = Rule.find;
+      const originalRuleFindOneAndUpdate = Rule.findOneAndUpdate;
+      const originalRuleDeleteOne = Rule.deleteOne;
+
+      const stored = new Map();
+
+      Rule.findOne = (query) => ({
+        lean: async () => stored.get(query.ruleId) || null,
+      });
+      Rule.create = async (data) => {
+        const doc = { ...data, createdAt: new Date(), updatedAt: new Date() };
+        stored.set(data.ruleId, doc);
+        return doc;
+      };
+      Rule.find = () => ({
+        sort: () => ({
+          lean: async () => Array.from(stored.values()),
+        }),
+      });
+      Rule.findOneAndUpdate = (query, update) => ({
+        lean: async () => {
+          const existing = stored.get(query.ruleId);
+          if (!existing) return null;
+          const updated = { ...existing, ...update.$set, updatedAt: new Date() };
+          stored.set(query.ruleId, updated);
+          return updated;
+        },
+      });
+      Rule.deleteOne = async (query) => {
+        const existed = stored.delete(query.ruleId);
+        return { deletedCount: existed ? 1 : 0 };
+      };
+
+      t.after(() => {
+        Rule.findOne = originalRuleFindOne;
+        Rule.create = originalRuleCreate;
+        Rule.find = originalRuleFind;
+        Rule.findOneAndUpdate = originalRuleFindOneAndUpdate;
+        Rule.deleteOne = originalRuleDeleteOne;
+      });
+
+      const createRes = await client('/api/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ruleId: 'RULE_MONGO_01',
+          name: 'Mongo Vibration Alert',
+          deviceId: 'MOTOR_002',
+          metric: 'vibration',
+          condition: { operator: '>=', threshold: 3.5 },
+        }),
+      });
+      assert.equal(createRes.status, 201);
+
+      const listRes = await client('/api/rules');
+      const listBody = await listRes.json();
+      assert.equal(listRes.status, 200);
+      assert.ok(listBody.data.some((r) => r.ruleId === 'RULE_MONGO_01'));
+
+      const updateRes = await client('/api/rules/RULE_MONGO_01', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ condition: { threshold: 4.0 } }),
+      });
+      const updateBody = await updateRes.json();
+      assert.equal(updateRes.status, 200);
+      assert.equal(updateBody.data.condition.threshold, 4.0);
+
+      const delRes = await client('/api/rules/RULE_MONGO_01', { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
     });
   });
 });
