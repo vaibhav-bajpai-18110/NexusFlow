@@ -114,6 +114,10 @@ export async function deleteDevice(req, res, next) {
       success: true,
       status: 'success',
       message: `Device "${id}" deleted successfully`,
+      data: {
+        deviceId: id.trim().toUpperCase(),
+        deleted: true,
+      },
     });
   } catch (err) {
     return next(err);

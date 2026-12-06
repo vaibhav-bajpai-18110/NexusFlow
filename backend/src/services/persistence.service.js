@@ -160,12 +160,12 @@ export function toDeviceRecord(doc) {
 export function toDeviceDocument(record) {
   return {
     deviceId: record.deviceId,
-    name: record.name || record.deviceId,
-    deviceType: record.type || 'General',
-    unit: record.unit || '',
-    status: record.status || 'offline',
+    name: (record.name || record.deviceId).toString().trim(),
+    deviceType: (record.type || 'General').toString().trim(),
+    unit: (record.unit || '').toString().trim(),
+    status: (record.status || 'offline').toString().toLowerCase().trim(),
     location: record.location || '',
-    description: record.description || '',
+    description: (record.description || '').toString().trim(),
     lastValue: record.lastValue ?? null,
     lastMetrics: record.lastMetrics || {},
     lastSeen: record.lastSeen ? new Date(record.lastSeen) : null,
@@ -633,6 +633,7 @@ export async function updateDeviceInDB(deviceId, updateData) {
     if (updateData.status !== undefined) updatePayload.status = updateData.status.toLowerCase().trim();
     if (updateData.location !== undefined) updatePayload.location = updateData.location;
     if (updateData.description !== undefined) updatePayload.description = updateData.description.trim();
+    if (updateData.lastValue !== undefined) updatePayload.lastValue = updateData.lastValue;
     if (updateData.metadata !== undefined) updatePayload.metadata = updateData.metadata;
 
     const doc = await Device.findOneAndUpdate(

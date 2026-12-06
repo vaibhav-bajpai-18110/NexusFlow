@@ -208,6 +208,8 @@ class DeviceService extends EventEmitter {
         updateData.description !== undefined
           ? updateData.description.trim()
           : existing.description,
+      lastValue:
+        updateData.lastValue !== undefined ? updateData.lastValue : existing.lastValue,
       metadata: updateData.metadata !== undefined ? updateData.metadata : existing.metadata,
       updatedAt: new Date().toISOString(),
     };

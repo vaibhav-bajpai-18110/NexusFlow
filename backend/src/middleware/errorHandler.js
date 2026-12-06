@@ -11,12 +11,16 @@ export function notFoundHandler(req, _res, next) {
 /**
  * Global Express error-handling middleware.
  */
-export function errorHandler(err, _req, res, _next) {
+export function errorHandler(err, req, res, next) {
+  if (res.headersSent) {
+    return next(err);
+  }
+
   let statusCode = err.statusCode || err.status || 500;
   let message = err.message || 'Internal Server Error';
   let details = err.details ?? undefined;
 
-  // 1. Normalize malformed JSON or oversized payload errors raised by express.json()
+  // 1. Normalize malformed JSON, encoding, or oversized payload errors raised by express.json()
   if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && statusCode === 400)) {
     statusCode = 400;
     message = 'Invalid JSON payload';
@@ -25,6 +29,11 @@ export function errorHandler(err, _req, res, _next) {
   if (err.type === 'entity.too.large' || statusCode === 413) {
     statusCode = 413;
     message = 'Request payload exceeds maximum allowed size';
+  }
+
+  if (err.type === 'encoding.unsupported' || err.type === 'charset.unsupported') {
+    statusCode = 415;
+    message = 'Unsupported request encoding or charset';
   }
 
   // 2. Handle URI decoding errors (e.g., malformed URL params)
@@ -82,6 +91,8 @@ export function errorHandler(err, _req, res, _next) {
     success: false,
     status: statusCode >= 400 && statusCode < 500 ? 'fail' : 'error',
     message,
+    path: req?.originalUrl || undefined,
+    timestamp: new Date().toISOString(),
   };
 
   if (details !== undefined) {

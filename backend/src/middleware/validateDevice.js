@@ -248,6 +248,12 @@ export function validateUpdateDevice(req, _res, next) {
     }
   }
 
+  if (body.lastValue !== undefined && body.lastValue !== null) {
+    if (typeof body.lastValue !== 'number' || !Number.isFinite(body.lastValue)) {
+      errors.push({ field: 'lastValue', message: 'lastValue must be a finite number or null' });
+    }
+  }
+
   if (errors.length > 0) {
     return next(new AppError('Validation failed for device update', 400, errors));
   }
