@@ -34,3 +34,11 @@ export async function fetchTelemetryHistory({ deviceId, limit = 50, signal } = {
   }
   return payload.data;
 }
+
+export async function fetchTelemetryStats({ signal } = {}) {
+  const payload = await apiRequest('/telemetry/stats', { signal });
+  if (!payload?.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) {
+    throw new Error('The telemetry statistics response is missing its data record.');
+  }
+  return payload.data;
+}

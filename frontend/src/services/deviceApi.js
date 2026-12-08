@@ -15,6 +15,14 @@ export async function fetchDevices({ signal } = {}) {
   return payload.data;
 }
 
+export async function fetchDeviceStats({ signal } = {}) {
+  const payload = await apiRequest('/devices/stats', { signal });
+  if (!isRecord(payload?.data)) {
+    throw new Error('The device statistics response is missing its data record.');
+  }
+  return payload.data;
+}
+
 export async function fetchDevice(deviceId, { signal } = {}) {
   const payload = await apiRequest(`/devices/${encodeURIComponent(deviceId)}`, { signal });
   if (!isRecord(payload?.data)) {
