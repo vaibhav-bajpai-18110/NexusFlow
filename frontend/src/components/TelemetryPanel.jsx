@@ -23,6 +23,39 @@ function upsertByDeviceId(records, record, merge = true) {
   return [updated, ...records.filter((item) => deviceKey(item) !== key)];
 }
 
+function timestampValue(record) {
+  const value = record?.timestamp || record?.receivedAt || record?.ingestedAt || record?.telemetryTimestamp || record?.createdAt;
+  const parsed = value ? new Date(value).getTime() : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function telemetryMetrics(record) {
+  if (record?.metrics && typeof record.metrics === 'object' && !Array.isArray(record.metrics)) return record.metrics;
+  if (typeof record?.metric === 'string' && record.metric.trim() && record.value !== undefined) {
+    return { [record.metric]: record.value };
+  }
+  return {};
+}
+
+function upsertLatestTelemetry(records, incoming) {
+  const key = deviceKey(incoming);
+  if (!key) return records;
+  const existing = records.find((record) => deviceKey(record) === key);
+  if (!existing) return [incoming, ...records];
+
+  const oldTimestamp = timestampValue(existing);
+  const newTimestamp = timestampValue(incoming);
+  if (oldTimestamp && newTimestamp && newTimestamp < oldTimestamp) return records;
+
+  const metrics = { ...telemetryMetrics(existing), ...telemetryMetrics(incoming) };
+  const merged = {
+    ...existing,
+    ...incoming,
+    ...(Object.keys(metrics).length ? { metrics } : {}),
+  };
+  return [merged, ...records.filter((record) => deviceKey(record) !== key)];
+}
+
 function deviceTypeOf(device) {
   const type = device?.type || device?.deviceType;
   return typeof type === 'string' && type.trim() ? type : 'Sensor';
@@ -228,7 +261,7 @@ export default function TelemetryPanel({ onOpenDevices }) {
       if (packet.event === 'telemetry' && packet.data && typeof packet.data === 'object' && !Array.isArray(packet.data)) {
         const record = packet.data;
         if (!deviceKey(record)) return;
-        setLatestTelemetry((current) => upsertByDeviceId(current, record, false).slice(0, 100));
+        setLatestTelemetry((current) => upsertLatestTelemetry(current, record).slice(0, 100));
         setTelemetryError('');
         return;
       }

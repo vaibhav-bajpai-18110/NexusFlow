@@ -191,6 +191,8 @@
   color: #e39b9b;
 }
 
+.telemetry-status-maintenance { color: #e6bd72; }
+
 .telemetry-status-unknown,
 .telemetry-status-connecting,
 .telemetry-status-pending {
@@ -593,6 +595,7 @@
 :root[data-theme="light"] .telemetry-status-disconnected,
 :root[data-theme="light"] .telemetry-status-error,
 :root[data-theme="light"] .telemetry-status-failed { color: #b74242; }
+:root[data-theme="light"] .telemetry-status-maintenance { color: #9c6916; }
 :root[data-theme="light"] .telemetry-status-unknown,
 :root[data-theme="light"] .telemetry-status-connecting,
 :root[data-theme="light"] .telemetry-status-pending { color: #9c6916; }

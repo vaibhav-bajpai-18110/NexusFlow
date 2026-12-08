@@ -59,6 +59,10 @@ function conditionSymbol(condition) {
   }[condition] || '…';
 }
 
+function metricLabel(value) {
+  return String(value || '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 function RuleCard({ rule, device }) {
   const name = rule.name || rule.ruleName || 'Unnamed rule';
   const deviceId = deviceIdFromRule(rule);
@@ -109,6 +113,13 @@ export default function RuleManagement({
   const [successMessage, setSuccessMessage] = useState('');
   const devicesById = useMemo(() => new Map(devices.map((device) => [idOf(device), device])), [devices]);
   const selectedDevice = devicesById.get(form.deviceId);
+  const deviceMetricData = selectedDevice?.latestTelemetry?.metrics || selectedDevice?.lastMetrics;
+  const metricOptions = [...new Map([
+    ...metrics,
+    ...(deviceMetricData && typeof deviceMetricData === 'object' && !Array.isArray(deviceMetricData)
+      ? Object.keys(deviceMetricData).map((value) => ({ value, label: metricLabel(value) }))
+      : []),
+  ].map((item) => [item.value.toLowerCase(), item])).values()];
 
   const changeField = (event) => {
     const { name, value } = event.target;
@@ -193,10 +204,11 @@ export default function RuleManagement({
         <div className="rule-form-row">
           <div className={`rule-field${fieldErrors.metric ? ' rule-field-invalid' : ''}`}>
             <label htmlFor="rule-metric">Metric</label>
-            <select id="rule-metric" name="metric" value={form.metric} onChange={changeField} aria-invalid={Boolean(fieldErrors.metric)}>
-              <option value="">Choose a metric</option>
-              {metrics.map((metric) => <option value={metric.value} key={metric.value}>{metric.label}</option>)}
-            </select>
+            <input id="rule-metric" name="metric" type="text" list="rule-metric-options" value={form.metric} onChange={changeField} maxLength={50} placeholder="e.g. temperature" aria-invalid={Boolean(fieldErrors.metric)} />
+            <datalist id="rule-metric-options">
+              {metricOptions.map((metric) => <option value={metric.value} key={metric.value}>{metric.label}</option>)}
+            </datalist>
+            <span className="rule-field-note">Choose a common metric or enter a custom sensor metric.</span>
             {fieldErrors.metric && <span className="rule-field-error" role="alert">{fieldErrors.metric}</span>}
           </div>
           <div className={`rule-field${fieldErrors.condition ? ' rule-field-invalid' : ''}`}>

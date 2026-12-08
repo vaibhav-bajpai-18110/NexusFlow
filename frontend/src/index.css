@@ -621,6 +621,8 @@ html, body, .app-shell, .sidebar, .topbar, .workspace-switcher, .metric-card, .p
 .status-online i, .status-connected i { background: currentColor; }
 .status-offline, .status-disconnected { color: #e39b9b; }
 .status-offline i, .status-disconnected i { background: currentColor; }
+.status-maintenance { color: #e5ba71; }
+.status-maintenance i { background: currentColor; }
 .status-unknown, .status-connecting { color: #e5ba71; }
 .status-unknown i, .status-connecting i { background: currentColor; }
 .status-error, .status-failed { color: #ef9c9c; }
@@ -707,5 +709,6 @@ html, body, .app-shell, .sidebar, .topbar, .workspace-switcher, .metric-card, .p
 :root[data-theme="light"] .status-pending { color: #9c6916; }
 :root[data-theme="light"] .status-online, :root[data-theme="light"] .status-connected { color: #16845e; }
 :root[data-theme="light"] .status-offline, :root[data-theme="light"] .status-disconnected { color: #b74242; }
+:root[data-theme="light"] .status-maintenance { color: #9c6916; }
 :root[data-theme="light"] .status-unknown, :root[data-theme="light"] .status-connecting { color: #9c6916; }
 :root[data-theme="light"] .status-error, :root[data-theme="light"] .status-failed { color: #b74242; }

@@ -208,4 +208,6 @@
   .rule-form-panel { padding: 13px; }
   .rule-form-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .rule-list { padding-right: 12px; padding-left: 12px; }
+  .rule-card-title-row { flex-wrap: wrap; }
+  .rule-card-badges { justify-content: flex-start; }
 }
