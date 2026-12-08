@@ -18,7 +18,13 @@ const conditions = [
   { value: 'equal_to', label: 'Equal to (=)' },
 ];
 
-const initialForm = { name: '', deviceId: '', metric: '', condition: 'greater_than', threshold: '' };
+const severities = [
+  { value: 'info', label: 'Informational' },
+  { value: 'warning', label: 'Warning' },
+  { value: 'critical', label: 'Critical' },
+];
+
+const initialForm = { name: '', deviceId: '', metric: '', condition: 'greater_than', threshold: '', severity: 'warning' };
 
 function idOf(device) {
   return device?.deviceId || device?.id || '';
@@ -43,12 +49,23 @@ function readableCondition(condition) {
   return conditions.find((item) => item.value === operator)?.label || operatorLabels[operator] || operator || '—';
 }
 
+function conditionSymbol(condition) {
+  return {
+    greater_than: '>',
+    greater_than_or_equal: '≥',
+    less_than: '<',
+    less_than_or_equal: '≤',
+    equal_to: '=',
+  }[condition] || '…';
+}
+
 function RuleCard({ rule, device }) {
   const name = rule.name || rule.ruleName || 'Unnamed rule';
   const deviceId = deviceIdFromRule(rule);
   const condition = rule.condition || rule.operator;
   const threshold = rule.threshold ?? rule.condition?.threshold ?? rule.value ?? '—';
   const active = rule.enabled ?? rule.isActive ?? rule.active;
+  const severity = rule.action?.severity || rule.severity || 'warning';
 
   return (
     <article className="rule-card">
@@ -56,9 +73,12 @@ function RuleCard({ rule, device }) {
       <div className="rule-card-main">
         <div className="rule-card-title-row">
           <h3>{name}</h3>
-          <span className={`rule-state${active === false ? ' rule-state-disabled' : ''}`}>
-            <i aria-hidden="true" />{active === false ? 'Disabled' : active === true ? 'Active' : 'Saved'}
-          </span>
+          <div className="rule-card-badges">
+            <span className={`rule-severity rule-severity-${severity}`}>{severity}</span>
+            <span className={`rule-state${active === false ? ' rule-state-disabled' : ''}`}>
+              <i aria-hidden="true" />{active === false ? 'Disabled' : active === true ? 'Active' : 'Saved'}
+            </span>
+          </div>
         </div>
         <p>{device?.name || rule.deviceName || deviceId || 'Device'} <span>·</span> {rule.metric || 'Metric'}</p>
         <div className="rule-expression">
@@ -88,6 +108,7 @@ export default function RuleManagement({
   const [submitError, setSubmitError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const devicesById = useMemo(() => new Map(devices.map((device) => [idOf(device), device])), [devices]);
+  const selectedDevice = devicesById.get(form.deviceId);
 
   const changeField = (event) => {
     const { name, value } = event.target;
@@ -100,7 +121,7 @@ export default function RuleManagement({
   const handleSubmit = async (event) => {
     event.preventDefault();
     const nextErrors = {};
-    if (!form.name.trim()) nextErrors.name = 'Enter a rule name.';
+    if (form.name.trim().length < 2) nextErrors.name = 'Enter at least 2 characters for the rule name.';
     if (!form.deviceId) nextErrors.deviceId = 'Select a device.';
     if (!form.metric) nextErrors.metric = 'Select a metric.';
     if (!form.condition) nextErrors.condition = 'Select a condition.';
@@ -116,7 +137,13 @@ export default function RuleManagement({
     setSubmitError('');
     setSuccessMessage('');
     try {
-      await onCreateRule({ ...form, name: form.name.trim(), threshold: Number(form.threshold) });
+      const { severity, ...conditionFields } = form;
+      await onCreateRule({
+        ...conditionFields,
+        name: form.name.trim(),
+        threshold: Number(form.threshold),
+        action: { type: 'alert', severity },
+      });
       setForm(initialForm);
       setFieldErrors({});
       setSuccessMessage('Rule created successfully.');
@@ -181,10 +208,27 @@ export default function RuleManagement({
           </div>
         </div>
 
+        <div className="rule-field">
+          <label htmlFor="rule-severity">Alert severity</label>
+          <select id="rule-severity" name="severity" value={form.severity} onChange={changeField}>
+            {severities.map((severity) => <option value={severity.value} key={severity.value}>{severity.label}</option>)}
+          </select>
+        </div>
+
         <div className={`rule-field${fieldErrors.threshold ? ' rule-field-invalid' : ''}`}>
           <label htmlFor="rule-threshold">Threshold</label>
           <input id="rule-threshold" name="threshold" type="number" step="any" value={form.threshold} onChange={changeField} placeholder="Enter a value" aria-invalid={Boolean(fieldErrors.threshold)} />
           {fieldErrors.threshold && <span className="rule-field-error" role="alert">{fieldErrors.threshold}</span>}
+        </div>
+
+        <div className={`rule-preview rule-preview-${form.severity}`} aria-live="polite" aria-label="Rule preview">
+          <div className="rule-preview-heading"><span>Rule preview</span><span className="rule-preview-live"><i />Live</span></div>
+          <p>When <strong>{selectedDevice?.name || selectedDevice?.deviceId || 'the selected device'}</strong> reports <strong>{form.metric || 'a metric'}</strong></p>
+          <div className="rule-preview-condition">
+            <span>{conditionSymbol(form.condition)}</span>
+            <strong>{form.threshold === '' ? 'threshold' : form.threshold}</strong>
+          </div>
+          <p>Send a <strong>{form.severity}</strong> alert when this condition is met.</p>
         </div>
 
         <button className="button button-primary rule-submit" type="submit" disabled={!rulesApiAvailable || creating || devicesLoading || devices.length === 0}>

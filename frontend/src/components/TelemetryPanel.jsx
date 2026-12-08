@@ -97,6 +97,10 @@ function statusClassFor(status) {
   return String(status || 'unknown').toLowerCase().replace(/[^a-z0-9]+/g, '-');
 }
 
+function isOnlineStatus(status) {
+  return ['online', 'connected', 'active'].includes(String(status || '').trim().toLowerCase());
+}
+
 function formatTime(value) {
   if (!value) return 'No recent update';
   const date = new Date(value);
@@ -251,6 +255,17 @@ export default function TelemetryPanel({ onOpenDevices }) {
   }, [devicesWithLatest]);
 
   const selectedDevice = devicesWithLatest.find((device) => deviceIdOf(device) === selectedDeviceId);
+  const onlineCount = devicesWithLatest.filter((device) => isOnlineStatus(device.status)).length;
+  const readingCount = devicesWithLatest.reduce((total, device) => total + metricReadingsOf(device).length, 0);
+  const latestTimestamp = devicesWithLatest
+    .map((device) => device.latestTelemetry?.timestamp || device.latestTelemetry?.receivedAt || device.lastSeen)
+    .filter(Boolean)
+    .map((value) => ({ value, time: new Date(value).getTime() }))
+    .filter((item) => Number.isFinite(item.time))
+    .sort((left, right) => right.time - left.time)[0]?.value;
+  const latestUpdate = latestTimestamp && !Number.isNaN(new Date(latestTimestamp).getTime())
+    ? new Date(latestTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : 'Waiting for data';
 
   return (
     <section className="panel telemetry-panel" aria-labelledby="telemetry-panel-heading" aria-busy={loading}>
@@ -274,6 +289,20 @@ export default function TelemetryPanel({ onOpenDevices }) {
         >
           <RefreshCw size={15} aria-hidden="true" />
         </button>
+      </div>
+
+      <div className="telemetry-summary-strip" aria-label="Live device summary">
+        <div className="telemetry-summary-item">
+          <span className="telemetry-summary-indicator" />
+          <strong>{loading ? '—' : `${onlineCount}/${devicesWithLatest.length}`}</strong>
+          <span>online</span>
+        </div>
+        <div className="telemetry-summary-item">
+          <Activity size={13} aria-hidden="true" />
+          <strong>{loading ? '—' : readingCount}</strong>
+          <span>reported metrics</span>
+        </div>
+        <div className="telemetry-summary-updated">Updated {loading ? '—' : latestUpdate}</div>
       </div>
 
       {loading ? <TelemetrySkeleton /> : error ? (

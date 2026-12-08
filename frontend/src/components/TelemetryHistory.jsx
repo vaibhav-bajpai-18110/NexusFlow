@@ -28,6 +28,11 @@ function timeLabel(value) {
   return Number.isNaN(date.getTime()) ? (typeof value === 'string' ? value : 'Unknown time') : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+function displayValue(value, unit = '') {
+  const formatted = Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return unit ? `${formatted} ${unit}` : formatted;
+}
+
 function recordKey(record) {
   const timestamp = record?.timestamp || record?.receivedAt || record?.ingestedAt;
   return timestamp ? `${String(record?.deviceId || '').toUpperCase()}:${timestamp}` : '';
@@ -120,6 +125,15 @@ export default function TelemetryHistory({ deviceId, deviceName, unit = '', live
       y: 18 + ((upper - point.value) / (upper - lower)) * 118,
     }));
   }, [chartData]);
+  const chartSummary = useMemo(() => {
+    if (!chartData.length) return null;
+    const values = chartData.map((point) => point.value);
+    return {
+      minimum: Math.min(...values),
+      maximum: Math.max(...values),
+      latest: chartData[chartData.length - 1].value,
+    };
+  }, [chartData]);
   const linePath = chartPoints.map((point, index) => `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ');
   const areaPath = chartPoints.length
     ? `${linePath} L ${chartPoints[chartPoints.length - 1].x} 146 L ${chartPoints[0].x} 146 Z`
@@ -164,21 +178,29 @@ export default function TelemetryHistory({ deviceId, deviceName, unit = '', live
           <p>The API returned history records without a numeric metric to chart.</p>
         </div>
       ) : (
-        <div className="telemetry-history-chart">
-          <svg viewBox="0 0 640 180" preserveAspectRatio="none" role="img" aria-label={`Recent ${metricTitle(activeMetric)} readings for ${deviceName || deviceId}`}>
-            {[18, 60, 102, 146].map((y) => <line className="telemetry-chart-gridline" x1="18" x2="622" y1={y} y2={y} key={y} />)}
-            {areaPath && <path className="telemetry-chart-area" d={areaPath} />}
-            {linePath && <path className="telemetry-chart-line" d={linePath} />}
-            {chartPoints.map((point) => (
-              <circle className="telemetry-chart-point" cx={point.x} cy={point.y} r="3" key={point.id}>
-                <title>{`${point.time}: ${point.value}${activeUnit ? ` ${activeUnit}` : ''}`}</title>
-              </circle>
-            ))}
-            {xLabels.map((point, index) => (
-              <text className="telemetry-chart-label" x={point.x} y="169" textAnchor={index === 0 ? 'start' : index === xLabels.length - 1 ? 'end' : 'middle'} key={`${point.id}-label`}>{point.time}</text>
-            ))}
-          </svg>
-        </div>
+        <>
+          <div className="telemetry-history-chart">
+            <svg viewBox="0 0 640 180" preserveAspectRatio="none" role="img" aria-label={`Recent ${metricTitle(activeMetric)} readings for ${deviceName || deviceId}`}>
+              {[18, 60, 102, 146].map((y) => <line className="telemetry-chart-gridline" x1="18" x2="622" y1={y} y2={y} key={y} />)}
+              {areaPath && <path className="telemetry-chart-area" d={areaPath} />}
+              {linePath && <path className="telemetry-chart-line" d={linePath} />}
+              {chartPoints.map((point) => (
+                <circle className="telemetry-chart-point" cx={point.x} cy={point.y} r="3" key={point.id}>
+                  <title>{`${point.time}: ${point.value}${activeUnit ? ` ${activeUnit}` : ''}`}</title>
+                </circle>
+              ))}
+              {xLabels.map((point, index) => (
+                <text className="telemetry-chart-label" x={point.x} y="169" textAnchor={index === 0 ? 'start' : index === xLabels.length - 1 ? 'end' : 'middle'} key={`${point.id}-label`}>{point.time}</text>
+              ))}
+            </svg>
+          </div>
+          <div className="telemetry-chart-caption" aria-label="Chart summary">
+            <span><small>Samples</small><strong>{chartData.length}</strong></span>
+            <span><small>Low</small><strong>{displayValue(chartSummary.minimum, activeUnit)}</strong></span>
+            <span><small>High</small><strong>{displayValue(chartSummary.maximum, activeUnit)}</strong></span>
+            <span><small>Latest</small><strong>{displayValue(chartSummary.latest, activeUnit)}</strong></span>
+          </div>
+        </>
       )}
     </section>
   );
