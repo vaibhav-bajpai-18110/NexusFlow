@@ -6,38 +6,51 @@ import TelemetryHistory from './TelemetryHistory.jsx';
 import './TelemetryPanel.css';
 
 function deviceIdOf(device) {
-  return device?.deviceId || device?.id || '';
+  const id = device?.deviceId || device?.id;
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : '';
 }
 
 function deviceTypeOf(device) {
-  return device?.type || device?.deviceType || 'Sensor';
+  const type = device?.type || device?.deviceType;
+  return typeof type === 'string' && type.trim() ? type : 'Sensor';
+}
+
+function numericValue(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return value.trim();
+  return null;
 }
 
 function fallbackReadingOf(device) {
   const value = device?.lastValue ?? device?.latestValue ?? device?.latestTelemetry?.value ?? device?.value;
   if (value && typeof value === 'object') {
-    return value.value ?? value.reading ?? value.temperature ?? value.humidity ?? '—';
+    return numericValue(value.value ?? value.reading ?? value.temperature ?? value.humidity) ?? '—';
   }
-  return value ?? '—';
+  return numericValue(value) ?? '—';
 }
 
 function unitOf(device) {
   const reading = device?.lastValue ?? device?.latestValue ?? device?.value;
-  return device?.unit || device?.readingUnit || device?.latestTelemetry?.unit || (reading && typeof reading === 'object' ? reading.unit : '') || '';
+  const unit = device?.unit || device?.readingUnit || device?.latestTelemetry?.unit || (reading && typeof reading === 'object' ? reading.unit : '');
+  return typeof unit === 'string' ? unit : '';
 }
 
 function metricReadingsOf(device) {
-  const metrics = device?.latestTelemetry?.metrics || device?.lastMetrics;
+  const telemetryMetrics = device?.latestTelemetry?.metrics;
+  const metrics = telemetryMetrics && typeof telemetryMetrics === 'object' && !Array.isArray(telemetryMetrics) && Object.keys(telemetryMetrics).length
+    ? telemetryMetrics
+    : device?.lastMetrics;
   if (metrics && typeof metrics === 'object' && !Array.isArray(metrics)) {
     const readings = Object.entries(metrics)
-      .filter(([, value]) => value !== null && value !== undefined && Number.isFinite(Number(value)))
-      .map(([metric, value]) => ({ metric, value }));
+      .map(([metric, value]) => ({ metric, value: numericValue(value) }))
+      .filter((reading) => reading.value !== null);
     if (readings.length) return readings;
   }
 
   const telemetry = device?.latestTelemetry;
-  if (telemetry?.metric && telemetry.value !== null && telemetry.value !== undefined && Number.isFinite(Number(telemetry.value))) {
-    return [{ metric: telemetry.metric, value: telemetry.value, unit: telemetry.unit || device?.unit || '' }];
+  const value = numericValue(telemetry?.value);
+  if (typeof telemetry?.metric === 'string' && telemetry.metric.trim() && value !== null) {
+    return [{ metric: telemetry.metric, value, unit: typeof telemetry.unit === 'string' ? telemetry.unit : unitOf(device) }];
   }
 
   const fallback = fallbackReadingOf(device);
@@ -45,13 +58,13 @@ function metricReadingsOf(device) {
 }
 
 function metricLabel(value) {
-  return value.replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return String(value || 'Reading').replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function locationOf(device) {
   const location = device?.location;
   if (typeof location === 'string' && location.trim()) return location;
-  if (location?.label) return location.label;
+  if (typeof location?.label === 'string' && location.label.trim()) return location.label;
   if (Number.isFinite(location?.latitude) && Number.isFinite(location?.longitude)) {
     return `${location.latitude}, ${location.longitude}`;
   }
@@ -59,7 +72,7 @@ function locationOf(device) {
 }
 
 function iconFor(type) {
-  const normalized = type.toLowerCase();
+  const normalized = String(type).toLowerCase();
   if (normalized.includes('temp')) return Thermometer;
   if (normalized.includes('vibr')) return Activity;
   if (normalized.includes('press')) return Gauge;
@@ -74,7 +87,7 @@ function statusClassFor(status) {
 function formatTime(value) {
   if (!value) return 'No recent update';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? (typeof value === 'string' ? value : 'Invalid date') : date.toLocaleString();
 }
 
 function TelemetrySkeleton() {
@@ -111,7 +124,7 @@ function TelemetryDeviceCard({ device, selected, onSelect }) {
         </span>
       </div>
       <div className="telemetry-device-identity">
-        <h3>{device?.name || deviceId || 'Unnamed device'}</h3>
+        <h3>{typeof device?.name === 'string' ? device.name : deviceId || 'Unnamed device'}</h3>
         <code>{deviceId || 'No device ID'}</code>
       </div>
       <div className="telemetry-reading-value">

@@ -2,24 +2,30 @@ import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { fetchTelemetryHistory } from '../services/telemetryApi.js';
 
+function isNumericValue(value) {
+  return (typeof value === 'number' && Number.isFinite(value))
+    || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)));
+}
+
 function metricValues(record) {
   if (record?.metrics && typeof record.metrics === 'object' && !Array.isArray(record.metrics)) {
-    return Object.entries(record.metrics);
+    return Object.entries(record.metrics).filter(([metric, value]) => metric.trim() && isNumericValue(value));
   }
-  if (record?.metric && record?.value !== undefined && record?.value !== null) {
+  if (typeof record?.metric === 'string' && record.metric.trim() && isNumericValue(record.value)) {
     return [[record.metric, record.value]];
   }
-  const reserved = new Set(['deviceid', 'timestamp', 'receivedat', 'ingestedat', 'lastseen', 'status']);
-  return Object.entries(record || {}).filter(([key, value]) => !reserved.has(key.toLowerCase()) && (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))));
+  const reserved = new Set(['deviceid', 'sensorid', 'timestamp', 'receivedat', 'ingestedat', 'lastseen', 'status', 'metric', 'value', 'unit', 'metadata']);
+  return Object.entries(record || {}).filter(([key, value]) => !reserved.has(key.toLowerCase()) && isNumericValue(value));
 }
 
 function metricTitle(value) {
-  return value.replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return String(value || 'Reading').replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function timeLabel(value) {
+  if (!value) return 'Unknown time';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value || '') : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return Number.isNaN(date.getTime()) ? (typeof value === 'string' ? value : 'Unknown time') : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 export default function TelemetryHistory({ deviceId, deviceName, unit = '' }) {
