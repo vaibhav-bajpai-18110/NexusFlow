@@ -11,7 +11,7 @@ function resolveSocketUrl() {
   return `${protocol}//${apiUrl.host}${socketPath}`;
 }
 
-export function connectTelemetrySocket({ onPacket, onStatus, onError } = {}) {
+export function connectTelemetrySocket({ onPacket, onStatus, onError, events = ['telemetry', 'device:status', 'device:deleted'] } = {}) {
   let socket;
   let reconnectTimer;
   let reconnectAttempt = 0;
@@ -48,7 +48,7 @@ export function connectTelemetrySocket({ onPacket, onStatus, onError } = {}) {
       try {
         connection.send(JSON.stringify({
           action: 'subscribe',
-          events: ['telemetry', 'device:status', 'device:deleted'],
+          events,
         }));
       } catch {
         connection.close();

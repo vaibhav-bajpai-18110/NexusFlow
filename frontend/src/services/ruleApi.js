@@ -26,3 +26,26 @@ export async function createRule(rule, { signal } = {}) {
   }
   return payload.data;
 }
+
+export async function updateRule(ruleId, changes, { signal } = {}) {
+  const payload = await apiRequest(`/rules/${encodeURIComponent(ruleId)}`, {
+    method: 'PATCH',
+    signal,
+    body: JSON.stringify(changes),
+  });
+  if (!isRecord(payload?.data)) {
+    throw new Error('The rule update response is missing its rule record.');
+  }
+  return payload.data;
+}
+
+export async function deleteRule(ruleId, { signal } = {}) {
+  const payload = await apiRequest(`/rules/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE',
+    signal,
+  });
+  if (!isRecord(payload?.data)) {
+    throw new Error('The rule deletion response is missing its rule record.');
+  }
+  return payload.data;
+}

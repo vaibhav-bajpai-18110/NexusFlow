@@ -1,6 +1,6 @@
 import { Bell, ChevronDown, CircleHelp, Menu, Moon, Sun } from 'lucide-react';
 
-export default function Navbar({ activeView, theme, onOpenMobileMenu, onNotificationClick, onToggleTheme }) {
+export default function Navbar({ activeView, theme, notificationCount = 0, onOpenMobileMenu, onNotificationClick, onToggleTheme }) {
   return (
     <header className="topbar">
       <button className="mobile-menu icon-button" aria-label="Open navigation" onClick={onOpenMobileMenu}>
@@ -22,8 +22,8 @@ export default function Navbar({ activeView, theme, onOpenMobileMenu, onNotifica
         <button className="help-button" aria-label="Help">
           <CircleHelp size={17} />
         </button>
-        <button className="notification-button icon-button" aria-label="Notifications" onClick={onNotificationClick}>
-          <Bell size={17} /><span className="notification-dot" />
+        <button className="notification-button icon-button" aria-label={notificationCount ? `Notifications, ${notificationCount} new alerts` : 'Notifications'} onClick={onNotificationClick}>
+          <Bell size={17} />{notificationCount > 0 && <span className="notification-count">{notificationCount > 99 ? '99+' : notificationCount}</span>}
         </button>
         <div className="topbar-divider" />
         <button className="profile-button" aria-label="Open profile menu">

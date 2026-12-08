@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -26,7 +26,7 @@ import TelemetryPanel from './components/TelemetryPanel.jsx';
 import RuleManagement from './components/RuleManagement.jsx';
 import { fetchDevice, fetchDevices, fetchDeviceStats, registerDevice } from './services/deviceApi.js';
 import { fetchAlertStats, fetchAlerts } from './services/alertApi.js';
-import { createRule, fetchRules } from './services/ruleApi.js';
+import { createRule, deleteRule as deleteRuleRequest, fetchRules, updateRule } from './services/ruleApi.js';
 import { fetchTelemetryHistory, fetchTelemetryStats } from './services/telemetryApi.js';
 import { connectTelemetrySocket } from './services/telemetrySocket.js';
 
@@ -90,6 +90,10 @@ function formatEventTime(value) {
   if (!value) return '';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function alertIdentity(alert, index = 0) {
+  return String(alert?.alertId || alert?._id || `${alert?.ruleId || 'alert'}-${alert?.deviceId || ''}-${timestampOf(alert) || index}`);
 }
 
 function metricEntries(record) {
@@ -519,7 +523,7 @@ function DevicesPage({ setNotice }) {
   );
 }
 
-function RulesPage() {
+function RulesPage({ setNotice }) {
   const [devices, setDevices] = useState([]);
   const [devicesLoading, setDevicesLoading] = useState(true);
   const [devicesError, setDevicesError] = useState('');
@@ -578,6 +582,29 @@ function RulesPage() {
     return created;
   };
 
+  const handleUpdateRule = async (ruleId, changes) => {
+    const updated = await updateRule(ruleId, changes);
+    const updatedId = String(updated.ruleId || updated.id || updated._id || ruleId).toUpperCase();
+    setRules((currentRules) => currentRules.map((rule) => (
+      String(rule.ruleId || rule.id || rule._id || '').toUpperCase() === updatedId ? updated : rule
+    )));
+    setRulesError('');
+    setRulesRetry((current) => current + 1);
+    setNotice(changes.enabled === undefined ? 'Rule updated successfully.' : changes.enabled ? 'Rule activated.' : 'Rule deactivated.');
+    return updated;
+  };
+
+  const handleDeleteRule = async (ruleId) => {
+    await deleteRuleRequest(ruleId);
+    const deletedId = String(ruleId).toUpperCase();
+    setRules((currentRules) => currentRules.filter((rule) => (
+      String(rule.ruleId || rule.id || rule._id || '').toUpperCase() !== deletedId
+    )));
+    setRulesError('');
+    setRulesRetry((current) => current + 1);
+    setNotice('Rule deleted.');
+  };
+
   return (
     <RuleManagement
       devices={devices}
@@ -589,12 +616,14 @@ function RulesPage() {
       rulesError={rulesError}
       onRetryRules={() => setRulesRetry((current) => current + 1)}
       onCreateRule={handleCreateRule}
+      onUpdateRule={handleUpdateRule}
+      onDeleteRule={handleDeleteRule}
       rulesApiAvailable
     />
   );
 }
 
-function AlertsPage() {
+function AlertsPage({ liveAlerts = [] }) {
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -617,36 +646,51 @@ function AlertsPage() {
     return () => controller.abort();
   }, [retryKey]);
 
+  const seenAlerts = new Set();
+  const displayAlerts = [...liveAlerts, ...alerts].filter((alert, index) => {
+    const key = alertIdentity(alert, index);
+    if (seenAlerts.has(key)) return false;
+    seenAlerts.add(key);
+    return true;
+  }).sort((left, right) => {
+    const leftTime = new Date(timestampOf(left)).getTime();
+    const rightTime = new Date(timestampOf(right)).getTime();
+    return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0);
+  });
+
   return (
     <section className="panel data-panel" aria-busy={loading}>
       <div className="panel-heading data-panel-heading">
         <div><h2>Alert Center</h2><p>Rule results and device events</p></div>
-        <span className="demo-label">{loading ? 'LOADING' : `${alerts.length} API ALERTS`}</span>
+        <span className="demo-label">{loading ? 'LOADING' : `${displayAlerts.length} ALERTS`}</span>
       </div>
-      {loading ? (
+      {loading && !displayAlerts.length ? (
         <div className="event-feed-state" role="status">Loading alerts from the backend…</div>
-      ) : error ? (
+      ) : error && !displayAlerts.length ? (
         <div className="event-feed-state event-feed-error" role="alert"><span>{error}</span><button className="button button-secondary" type="button" onClick={() => setRetryKey((current) => current + 1)}>Try again</button></div>
-      ) : alerts.length ? (
-        <div className="alert-list">
-          {alerts.map((alert, index) => {
-            const severity = String(alert.severity || alert.action?.severity || 'info').toLowerCase();
-            const tone = alert.acknowledged ? 'resolved' : ['critical', 'warning'].includes(severity) ? severity : 'info';
-            const label = alert.acknowledged ? 'Acknowledged' : severity.charAt(0).toUpperCase() + severity.slice(1);
-            const device = alert.deviceName || alert.deviceId || alert.ruleId || 'Rule alert';
-            const value = alert.value !== undefined ? `${alert.value}${alert.unit ? ` ${alert.unit}` : ''}` : alert.metric || '—';
-            const detail = alert.reason || alert.message || (alert.threshold !== undefined ? `${alert.metric || 'Reading'} threshold: ${alert.threshold}` : 'Rule condition matched');
-            const alertKey = alert.alertId || alert._id || `${device}-${timestampOf(alert)}-${index}`;
-            return (
-              <article className="alert-row" key={alertKey}>
-                <span className={'alert-level alert-level-' + tone}>{label}</span>
-                <div className="alert-copy"><strong>{device}</strong><span>{detail}</span></div>
-                <span className="alert-reading">{value}</span>
-                <ArrowUpRight size={15} className="alert-open-icon" />
-              </article>
-            );
-          })}
-        </div>
+      ) : displayAlerts.length ? (
+        <>
+          {error && <p className="event-feed-warning" role="status">Showing live alerts, but the alert history could not refresh: {error}</p>}
+          <div className="alert-list">
+            {displayAlerts.map((alert, index) => {
+              const severity = String(alert.severity || alert.action?.severity || 'info').toLowerCase();
+              const tone = alert.acknowledged ? 'resolved' : ['critical', 'warning'].includes(severity) ? severity : 'info';
+              const label = alert.acknowledged ? 'Acknowledged' : severity.charAt(0).toUpperCase() + severity.slice(1);
+              const device = alert.deviceName || alert.deviceId || alert.ruleId || 'Rule alert';
+              const value = alert.value !== undefined ? `${alert.value}${alert.unit ? ` ${alert.unit}` : ''}` : alert.metric || '—';
+              const detail = alert.reason || alert.message || (alert.threshold !== undefined ? `${alert.metric || 'Reading'} threshold: ${alert.threshold}` : 'Rule condition matched');
+              const alertKey = alert.alertId || alert._id || `${device}-${timestampOf(alert)}-${index}`;
+              return (
+                <article className="alert-row" key={alertKey}>
+                  <span className={'alert-level alert-level-' + tone}>{label}</span>
+                  <div className="alert-copy"><strong>{device}</strong><span>{detail}</span></div>
+                  <span className="alert-reading">{value}</span>
+                  <ArrowUpRight size={15} className="alert-open-icon" />
+                </article>
+              );
+            })}
+          </div>
+        </>
       ) : (
         <div className="event-feed-state" role="status">No alerts have been recorded by the rule engine.</div>
       )}
@@ -749,7 +793,30 @@ export default function App() {
   const [activeView, setActiveView] = useState('Overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  const [liveAlerts, setLiveAlerts] = useState([]);
+  const [unseenAlertCount, setUnseenAlertCount] = useState(0);
+  const seenAlertIds = useRef(new Set());
   const [theme, setTheme] = useState(readSavedTheme);
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
+
+  useEffect(() => connectTelemetrySocket({
+    events: ['alert'],
+    onPacket: (packet) => {
+      if (packet.event !== 'alert' || !packet.data || typeof packet.data !== 'object' || Array.isArray(packet.data)) return;
+      const alert = { ...packet.data, timestamp: packet.data.timestamp || packet.timestamp };
+      const identity = alertIdentity(alert);
+      if (seenAlertIds.current.has(identity)) return;
+      seenAlertIds.current.add(identity);
+      setLiveAlerts((current) => [alert, ...current.filter((item, index) => alertIdentity(item, index) !== identity)].slice(0, 50));
+      if (activeViewRef.current !== 'Alerts') setUnseenAlertCount((current) => current + 1);
+
+      const severity = String(alert.severity || alert.action?.severity || 'info').toUpperCase();
+      const device = alert.deviceName || alert.deviceId || alert.ruleId || 'Rule alert';
+      const detail = alert.message || alert.reason || (alert.metric ? `${alert.metric}${alert.value !== undefined ? `: ${alert.value}` : ''}` : 'A rule was triggered');
+      setNotice(`${severity} alert · ${device} · ${detail}`);
+    },
+  }), []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -763,6 +830,7 @@ export default function App() {
   const handleNavigate = (view) => {
     setActiveView(view);
     setMobileNavOpen(false);
+    if (view === 'Alerts') setUnseenAlertCount(0);
   };
 
   const currentPage = activeView === 'Overview' ? null : pageCopy[activeView];
@@ -775,8 +843,9 @@ export default function App() {
         <Navbar
           activeView={activeView}
           theme={theme}
+          notificationCount={unseenAlertCount}
           onOpenMobileMenu={() => setMobileNavOpen(true)}
-          onNotificationClick={() => setNotice('This demo has no unseen notifications.')}
+          onNotificationClick={() => handleNavigate('Alerts')}
           onToggleTheme={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
         />
 
@@ -794,9 +863,9 @@ export default function App() {
                 <div className="heading-actions"><div className="system-pill"><span className="system-pulse" />{['Devices', 'Rules', 'Alerts', 'Activity'].includes(activeView) ? 'NexusFlow API' : 'Simulator sample data'}</div></div>
               </section>
               {activeView === 'Devices' && <DevicesPage setNotice={setNotice} />}
-              {activeView === 'Rules' && <RulesPage />}
+              {activeView === 'Rules' && <RulesPage setNotice={setNotice} />}
               {activeView === 'Pipelines' && <PipelineWorkspace setNotice={setNotice} />}
-              {activeView === 'Alerts' && <AlertsPage />}
+              {activeView === 'Alerts' && <AlertsPage liveAlerts={liveAlerts} />}
               {activeView === 'Activity' && <ActivityPage />}
               {activeView === 'Settings' && <SettingsPage />}
             </>

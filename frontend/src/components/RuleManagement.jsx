@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertCircle, Check, ListFilter, Plus, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, Check, Clock3, ListFilter, Pencil, Plus, Power, RefreshCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import './RuleManagement.css';
 
 const metrics = [
@@ -16,6 +16,7 @@ const conditions = [
   { value: 'less_than', label: 'Less than (<)' },
   { value: 'less_than_or_equal', label: 'Less than or equal (≤)' },
   { value: 'equal_to', label: 'Equal to (=)' },
+  { value: 'not_equal_to', label: 'Not equal to (≠)' },
 ];
 
 const severities = [
@@ -32,6 +33,43 @@ function idOf(device) {
 
 function deviceIdFromRule(rule) {
   return rule?.deviceId || rule?.device?.deviceId || rule?.device?.id || '';
+}
+
+function ruleIdOf(rule) {
+  return String(rule?.ruleId || rule?.id || rule?._id || '');
+}
+
+function isRuleEnabled(rule) {
+  if (typeof rule?.enabled === 'boolean') return rule.enabled;
+  if (typeof rule?.isActive === 'boolean') return rule.isActive;
+  return String(rule?.status || '').toLowerCase() === 'active';
+}
+
+function formValuesForRule(rule) {
+  const rawOperator = rule?.condition?.operator || rule?.condition || rule?.operator || 'greater_than';
+  const operatorAliases = {
+    '>': 'greater_than', gt: 'greater_than',
+    '>=': 'greater_than_or_equal', gte: 'greater_than_or_equal',
+    '<': 'less_than', lt: 'less_than',
+    '<=': 'less_than_or_equal', lte: 'less_than_or_equal',
+    '==': 'equal_to', '=': 'equal_to', eq: 'equal_to',
+    '!=': 'not_equal_to', ne: 'not_equal_to', not_equal_to: 'not_equal_to',
+  };
+  return {
+    name: rule?.name || rule?.ruleName || '',
+    deviceId: deviceIdFromRule(rule),
+    metric: rule?.metric || '',
+    condition: operatorAliases[String(rawOperator).toLowerCase()] || 'greater_than',
+    threshold: String(rule?.condition?.threshold ?? rule?.threshold ?? rule?.value ?? ''),
+    severity: rule?.action?.severity || rule?.severity || 'warning',
+  };
+}
+
+function executionLabel(rule) {
+  const lastTriggeredAt = rule?.lastTriggeredAt || rule?.lastExecutedAt || rule?.lastExecutionAt;
+  if (!lastTriggeredAt) return 'No trigger recorded';
+  const date = new Date(lastTriggeredAt);
+  return Number.isNaN(date.getTime()) ? 'Last trigger time unavailable' : `Last triggered ${date.toLocaleString()}`;
 }
 
 function readableCondition(condition) {
@@ -56,6 +94,7 @@ function conditionSymbol(condition) {
     less_than: '<',
     less_than_or_equal: '≤',
     equal_to: '=',
+    not_equal_to: '≠',
   }[condition] || '…';
 }
 
@@ -63,12 +102,12 @@ function metricLabel(value) {
   return String(value || '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function RuleCard({ rule, device }) {
+function RuleCard({ rule, device, onEdit, onToggle, onRequestDelete, onConfirmDelete, onCancelDelete, busy, confirmDelete }) {
   const name = rule.name || rule.ruleName || 'Unnamed rule';
   const deviceId = deviceIdFromRule(rule);
   const condition = rule.condition || rule.operator;
   const threshold = rule.threshold ?? rule.condition?.threshold ?? rule.value ?? '—';
-  const active = rule.enabled ?? rule.isActive ?? rule.active;
+  const active = isRuleEnabled(rule);
   const severity = rule.action?.severity || rule.severity || 'warning';
 
   return (
@@ -79,8 +118,8 @@ function RuleCard({ rule, device }) {
           <h3>{name}</h3>
           <div className="rule-card-badges">
             <span className={`rule-severity rule-severity-${severity}`}>{severity}</span>
-            <span className={`rule-state${active === false ? ' rule-state-disabled' : ''}`}>
-              <i aria-hidden="true" />{active === false ? 'Disabled' : active === true ? 'Active' : 'Saved'}
+            <span className={`rule-state${active ? '' : ' rule-state-disabled'}`}>
+              <i aria-hidden="true" />{active ? 'Active' : 'Inactive'}
             </span>
           </div>
         </div>
@@ -89,6 +128,24 @@ function RuleCard({ rule, device }) {
           <span>{readableCondition(condition)}</span>
           <strong>{threshold}{rule.unit ? ` ${rule.unit}` : ''}</strong>
         </div>
+        <div className="rule-card-footer">
+          <span className="rule-execution-status"><Clock3 size={12} aria-hidden="true" />{executionLabel(rule)}</span>
+          <div className="rule-card-actions">
+            <button type="button" onClick={() => onEdit(rule)} disabled={busy} aria-label={`Edit ${name}`} title="Edit rule"><Pencil size={13} />Edit</button>
+            <button type="button" onClick={() => onToggle(rule)} disabled={busy} aria-label={`${active ? 'Deactivate' : 'Activate'} ${name}`} title={active ? 'Deactivate rule' : 'Activate rule'}><Power size={13} />{active ? 'Deactivate' : 'Activate'}</button>
+            <button className="rule-delete-action" type="button" onClick={() => onRequestDelete(rule)} disabled={busy} aria-label={`Delete ${name}`} title="Delete rule"><Trash2 size={13} />Delete</button>
+          </div>
+        </div>
+        {confirmDelete && (
+          <div className="rule-delete-confirm" role="alert">
+            <span>Delete <strong>{name}</strong>?</span>
+            <button type="button" onClick={onCancelDelete} disabled={busy}><X size={12} />Cancel</button>
+            <button className="rule-delete-confirm-button" type="button" onClick={() => onConfirmDelete(rule)} disabled={busy}>
+              {busy ? <span className="mini-spinner" aria-hidden="true" /> : <Trash2 size={12} />}
+              {busy ? 'Deleting…' : 'Confirm delete'}
+            </button>
+          </div>
+        )}
       </div>
     </article>
   );
@@ -105,12 +162,18 @@ export default function RuleManagement({
   onRetryRules,
   onRetryDevices,
   onCreateRule,
+  onUpdateRule,
+  onDeleteRule,
 }) {
   const [form, setForm] = useState(initialForm);
+  const [editingRuleId, setEditingRuleId] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [creating, setCreating] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+  const [operationError, setOperationError] = useState('');
+  const [pendingRuleId, setPendingRuleId] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState('');
   const devicesById = useMemo(() => new Map(devices.map((device) => [idOf(device), device])), [devices]);
   const selectedDevice = devicesById.get(form.deviceId);
   const deviceMetricData = selectedDevice?.latestTelemetry?.metrics || selectedDevice?.lastMetrics;
@@ -139,8 +202,8 @@ export default function RuleManagement({
     if (form.threshold === '' || !Number.isFinite(Number(form.threshold))) nextErrors.threshold = 'Enter a valid threshold.';
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length) return;
-    if (!rulesApiAvailable || !onCreateRule) {
-      setSubmitError('Rule creation will be available when the backend API is connected.');
+    if (!rulesApiAvailable || (editingRuleId ? !onUpdateRule : !onCreateRule)) {
+      setSubmitError(editingRuleId ? 'Rule editing is unavailable until the backend API is connected.' : 'Rule creation will be available when the backend API is connected.');
       return;
     }
 
@@ -148,16 +211,20 @@ export default function RuleManagement({
     setSubmitError('');
     setSuccessMessage('');
     try {
-      const { severity, ...conditionFields } = form;
-      await onCreateRule({
-        ...conditionFields,
+      const payload = {
         name: form.name.trim(),
+        deviceId: form.deviceId,
+        metric: form.metric.trim(),
+        condition: form.condition,
         threshold: Number(form.threshold),
-        action: { type: 'alert', severity },
-      });
+        action: { type: 'alert', severity: form.severity },
+      };
+      if (editingRuleId) await onUpdateRule(editingRuleId, payload);
+      else await onCreateRule(payload);
       setForm(initialForm);
+      setEditingRuleId('');
       setFieldErrors({});
-      setSuccessMessage('Rule created successfully.');
+      setSuccessMessage(editingRuleId ? 'Rule updated successfully.' : 'Rule created successfully.');
     } catch (error) {
       setSubmitError(error.message || 'The rule could not be created.');
     } finally {
@@ -165,14 +232,62 @@ export default function RuleManagement({
     }
   };
 
+  const beginEdit = (rule) => {
+    setEditingRuleId(ruleIdOf(rule));
+    setForm(formValuesForRule(rule));
+    setFieldErrors({});
+    setSubmitError('');
+    setSuccessMessage('');
+    setOperationError('');
+    document.getElementById('rules-editor-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const cancelEdit = () => {
+    setEditingRuleId('');
+    setForm(initialForm);
+    setFieldErrors({});
+    setSubmitError('');
+    setSuccessMessage('');
+  };
+
+  const toggleRule = async (rule) => {
+    const ruleId = ruleIdOf(rule);
+    if (!ruleId || !onUpdateRule) return;
+    setPendingRuleId(ruleId);
+    setOperationError('');
+    try {
+      await onUpdateRule(ruleId, { enabled: !isRuleEnabled(rule) });
+    } catch (error) {
+      setOperationError(error.message || 'The rule status could not be updated.');
+    } finally {
+      setPendingRuleId('');
+    }
+  };
+
+  const confirmDelete = async (rule) => {
+    const ruleId = ruleIdOf(rule);
+    if (!ruleId || !onDeleteRule) return;
+    setPendingRuleId(ruleId);
+    setOperationError('');
+    try {
+      await onDeleteRule(ruleId);
+      setDeleteConfirmId('');
+      if (editingRuleId === ruleId) cancelEdit();
+    } catch (error) {
+      setOperationError(error.message || 'The rule could not be deleted.');
+    } finally {
+      setPendingRuleId('');
+    }
+  };
+
   return (
     <section className="rules-management-grid" aria-label="Rules management">
       <form className="panel rule-form-panel" onSubmit={handleSubmit} noValidate aria-busy={creating}>
-        <div className="rule-form-heading">
-          <span className="rule-form-icon"><Plus size={17} aria-hidden="true" /></span>
+        <div className="rule-form-heading" id="rules-editor-heading">
+          <span className="rule-form-icon">{editingRuleId ? <Pencil size={16} aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />}</span>
           <div>
-            <h2>Create a rule</h2>
-            <p>Set a threshold condition for a device metric.</p>
+            <h2>{editingRuleId ? 'Edit rule' : 'Create a rule'}</h2>
+            <p>{editingRuleId ? 'Update the device condition and alert settings.' : 'Set a threshold condition for a device metric.'}</p>
           </div>
         </div>
 
@@ -243,10 +358,11 @@ export default function RuleManagement({
           <p>Send a <strong>{form.severity}</strong> alert when this condition is met.</p>
         </div>
 
-        <button className="button button-primary rule-submit" type="submit" disabled={!rulesApiAvailable || creating || devicesLoading || devices.length === 0}>
+        <button className="button button-primary rule-submit" type="submit" disabled={!rulesApiAvailable || creating || devicesLoading || (!editingRuleId && devices.length === 0)}>
           {creating ? <span className="mini-spinner" aria-hidden="true" /> : <Check size={15} aria-hidden="true" />}
-          {creating ? 'Creating rule…' : 'Create rule'}
+          {creating ? (editingRuleId ? 'Saving changes…' : 'Creating rule…') : (editingRuleId ? 'Save changes' : 'Create rule')}
         </button>
+        {editingRuleId && <button className="button button-secondary rule-cancel-edit" type="button" onClick={cancelEdit} disabled={creating}>Cancel editing</button>}
         {!rulesApiAvailable && <p className="rule-api-note" role="status">Rule saving will be enabled when the backend provides a Rules API endpoint.</p>}
         {submitError && <p className="rule-submit-message rule-submit-error" role="alert"><AlertCircle size={14} />{submitError}</p>}
         {successMessage && <p className="rule-submit-message rule-submit-success" role="status"><Check size={14} />{successMessage}</p>}
@@ -260,6 +376,7 @@ export default function RuleManagement({
           </div>
           {onRetryRules && <button className="rule-refresh" type="button" onClick={onRetryRules} disabled={rulesLoading} aria-label="Refresh rules"><RefreshCw size={15} /></button>}
         </div>
+        {operationError && <p className="rule-operation-error" role="alert"><AlertCircle size={13} />{operationError}</p>}
 
         {rulesLoading ? (
           <div className="rule-list-state" role="status"><span className="large-spinner" /><strong>Loading rules</strong><p>Fetching your saved rules from NexusFlow.</p></div>
@@ -275,7 +392,22 @@ export default function RuleManagement({
           <div className="rule-list">
             {rules.map((rule, index) => {
               const ruleId = rule.ruleId || rule.id || rule._id || `${rule.name || rule.ruleName || 'rule'}-${index}`;
-              return <RuleCard key={ruleId} rule={rule} device={devicesById.get(deviceIdFromRule(rule))} />;
+              const identity = ruleIdOf(rule) || ruleId;
+              const busy = pendingRuleId === identity;
+              return (
+                <RuleCard
+                  key={identity}
+                  rule={rule}
+                  device={devicesById.get(deviceIdFromRule(rule))}
+                  onEdit={beginEdit}
+                  onToggle={toggleRule}
+                  onRequestDelete={(candidate) => { setDeleteConfirmId(ruleIdOf(candidate)); setOperationError(''); }}
+                  onConfirmDelete={confirmDelete}
+                  onCancelDelete={() => setDeleteConfirmId('')}
+                  busy={busy}
+                  confirmDelete={deleteConfirmId === identity}
+                />
+              );
             })}
           </div>
         ) : (

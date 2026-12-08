@@ -135,6 +135,27 @@
 .rule-severity-warning { color: #e5ba71; border-color: rgba(229, 186, 113, 0.2); }
 .rule-severity-critical { color: #ef9c9c; border-color: rgba(232, 123, 123, 0.22); }
 
+.rule-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding-top: 9px; margin-top: 8px; border-top: 1px solid var(--border); }
+.rule-execution-status { min-width: 0; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; }
+.rule-execution-status svg { flex: 0 0 auto; }
+.rule-card-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.rule-card-actions button,
+.rule-delete-confirm button { min-height: 27px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 7px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-soft); background: var(--surface); font: inherit; font-size: 8px; cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
+.rule-card-actions button:hover:not(:disabled),
+.rule-delete-confirm button:hover:not(:disabled) { border-color: rgba(130, 153, 255, 0.38); color: var(--text); background: var(--surface-soft); }
+.rule-card-actions button:disabled,
+.rule-delete-confirm button:disabled { cursor: wait; opacity: 0.6; }
+.rule-card-actions .rule-delete-action,
+.rule-delete-confirm .rule-delete-confirm-button { color: #ef9c9c; }
+.rule-card-actions .rule-delete-action:hover:not(:disabled),
+.rule-delete-confirm .rule-delete-confirm-button:hover:not(:disabled) { border-color: rgba(232, 123, 123, 0.3); color: #ffb0b0; background: rgba(232, 123, 123, 0.08); }
+.rule-delete-confirm { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding: 8px; margin-top: 8px; border: 1px solid rgba(232, 123, 123, 0.2); border-radius: 7px; background: rgba(232, 123, 123, 0.045); }
+.rule-delete-confirm > span { min-width: 0; flex: 1; color: var(--text-soft); font-size: 8px; overflow-wrap: anywhere; }
+.rule-delete-confirm > span strong { color: var(--text); }
+.rule-operation-error { display: flex; align-items: flex-start; gap: 6px; padding: 8px 17px; margin: -4px 0 10px; color: #ef9c9c; font-size: 8px; line-height: 1.45; overflow-wrap: anywhere; }
+.rule-operation-error svg { flex: 0 0 auto; }
+.rule-cancel-edit { width: 100%; margin-top: 7px; }
+
 .rule-preview { padding: 11px; margin: 2px 0 13px; border: 1px solid var(--border); border-radius: 9px; background: linear-gradient(145deg, var(--surface-raised), var(--surface)); }
 .rule-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 8px; font-weight: 700; letter-spacing: 0.35px; text-transform: uppercase; }
 .rule-preview-live { display: inline-flex; align-items: center; gap: 5px; color: #72d6a6; font-size: 7px; }
@@ -196,6 +217,12 @@
 :root[data-theme="light"] .rule-severity-info { color: #5368c5; }
 :root[data-theme="light"] .rule-severity-warning { color: #9c6916; }
 :root[data-theme="light"] .rule-severity-critical { color: #b74242; }
+:root[data-theme="light"] .rule-execution-status { color: #718096; }
+:root[data-theme="light"] .rule-card-actions button,
+:root[data-theme="light"] .rule-delete-confirm button { color: #53647a; background: #ffffff; }
+:root[data-theme="light"] .rule-card-actions .rule-delete-action,
+:root[data-theme="light"] .rule-delete-confirm .rule-delete-confirm-button { color: #b74242; }
+:root[data-theme="light"] .rule-operation-error { color: #b74242; }
 :root[data-theme="light"] .rule-state { color: #16845e; }
 :root[data-theme="light"] .rule-state-disabled { color: #9c6916; }
 :root[data-theme="light"] .rule-list-error > strong { color: #a63b3b; }
@@ -210,4 +237,7 @@
   .rule-list { padding-right: 12px; padding-left: 12px; }
   .rule-card-title-row { flex-wrap: wrap; }
   .rule-card-badges { justify-content: flex-start; }
+  .rule-card-footer { align-items: flex-start; flex-direction: column; }
+  .rule-card-actions { width: 100%; justify-content: flex-start; }
+  .rule-card-actions button { flex: 1; }
 }

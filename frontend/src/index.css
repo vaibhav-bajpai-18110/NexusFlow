@@ -80,6 +80,7 @@ button:focus-visible { outline: 2px solid #92a6ff; outline-offset: 2px; }
 .help-button, .notification-button { width: 29px; height: 29px; display: grid; place-items: center; position: relative; border: 0; border-radius: 7px; color: #8998ad; background: transparent; cursor: pointer; }
 .help-button:hover, .notification-button:hover { color: #dfe7f5; background: rgba(150, 169, 200, 0.08); }
 .notification-dot { width: 5px; height: 5px; position: absolute; top: 5px; right: 5px; border: 1px solid var(--bg); border-radius: 50%; background: #88a0ff; }
+.notification-count { min-width: 15px; height: 15px; display: grid; place-items: center; position: absolute; top: -2px; right: -3px; padding: 0 3px; border: 1px solid var(--bg); border-radius: 9px; color: #fff; background: #d65d68; font-size: 7px; font-weight: 700; line-height: 1; }
 .topbar-divider { width: 1px; height: 23px; background: var(--border-strong); }
 .profile-button { display: flex; align-items: center; gap: 8px; padding: 0; border: 0; color: #8190a5; background: transparent; cursor: pointer; }
 .profile-button .avatar { width: 28px; height: 28px; }
@@ -189,7 +190,7 @@ h1 { margin: 0; color: #f0f3fb; font: 700 27px/1.2 'Segoe UI', Arial, sans-serif
 .bottom-strip strong { color: #cbd6e8; font-size: 9px; font-weight: 600; }
 .bottom-strip span { color: #7f8ea4; font-size: 8px; }
 .subtle-button { margin-left: auto; color: #a7b4c6; white-space: nowrap; }
-.toast { position: fixed; z-index: 60; right: 24px; bottom: 24px; display: flex; align-items: center; gap: 9px; padding: 11px 12px; border: 1px solid var(--border-strong); border-radius: 9px; color: #dce6f2; background: #1a2737; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35); font-size: 11px; }
+.toast { max-width: min(430px, calc(100vw - 32px)); position: fixed; z-index: 60; right: 24px; bottom: 24px; display: flex; align-items: center; gap: 9px; padding: 11px 12px; border: 1px solid var(--border-strong); border-radius: 9px; color: #dce6f2; background: #1a2737; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 .toast > span { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 50%; color: #84e0b5; background: rgba(91, 197, 145, 0.12); }
 .toast button { width: 20px; height: 20px; margin-left: 8px; border: 0; color: #8a9aaf; background: transparent; font-size: 18px; cursor: pointer; }
 .mobile-scrim { display: none; }
@@ -477,6 +478,7 @@ html, body, .app-shell, .sidebar, .topbar, .workspace-switcher, .metric-card, .p
 :root[data-theme="light"] .help-button:hover, :root[data-theme="light"] .notification-button:hover { color: #293951; background: rgba(76, 99, 159, 0.08); }
 :root[data-theme="light"] .topbar-divider { background: var(--border-strong); }
 :root[data-theme="light"] .notification-dot { border-color: #fbfcff; }
+:root[data-theme="light"] .notification-count { border-color: #fbfcff; }
 :root[data-theme="light"] .theme-toggle { color: #596988; background: #f4f6fa; }
 :root[data-theme="light"] h1 { color: #1d2b43; }
 :root[data-theme="light"] .eyebrow { color: #697bac; }
@@ -676,6 +678,7 @@ html, body, .app-shell, .sidebar, .topbar, .workspace-switcher, .metric-card, .p
   .registered-device-name-row strong { font-size: 9px; }
   .registered-device-type { font-size: 7px; }
   .registered-device .device-status, .registered-device-reading { font-size: 8px; }
+  .toast { right: 12px; bottom: 12px; }
   .device-list-loading { padding-right: 12px; padding-left: 12px; }
   .device-api-state, .device-list-empty, .device-filter-empty { margin-right: 12px; margin-left: 12px; }
 }
