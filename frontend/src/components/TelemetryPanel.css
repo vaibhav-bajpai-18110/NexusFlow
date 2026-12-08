@@ -32,6 +32,13 @@
   background: currentColor;
 }
 
+.telemetry-api-badge.telemetry-live-connecting,
+.telemetry-api-badge.telemetry-live-reconnecting {
+  border-color: rgba(229, 177, 92, 0.24);
+  color: #e6bd72;
+  background: rgba(187, 132, 43, 0.09);
+}
+
 .telemetry-refresh {
   width: 29px;
   height: 29px;
@@ -475,6 +482,13 @@
   border-color: rgba(31, 153, 105, 0.16);
   color: #16845e;
   background: rgba(43, 166, 120, 0.07);
+}
+
+:root[data-theme="light"] .telemetry-api-badge.telemetry-live-connecting,
+:root[data-theme="light"] .telemetry-api-badge.telemetry-live-reconnecting {
+  border-color: rgba(178, 125, 27, 0.2);
+  color: #93620d;
+  background: rgba(197, 145, 50, 0.08);
 }
 
 :root[data-theme="light"] .telemetry-refresh {

@@ -2,12 +2,25 @@ import { useEffect, useMemo, useState } from 'react';
 import { Activity, Droplets, Gauge, MapPin, Radio, RefreshCw, Thermometer } from 'lucide-react';
 import { fetchDevices } from '../services/deviceApi.js';
 import { fetchLatestTelemetry } from '../services/telemetryApi.js';
+import { connectTelemetrySocket } from '../services/telemetrySocket.js';
 import TelemetryHistory from './TelemetryHistory.jsx';
 import './TelemetryPanel.css';
 
 function deviceIdOf(device) {
   const id = device?.deviceId || device?.id;
   return typeof id === 'string' || typeof id === 'number' ? String(id) : '';
+}
+
+function deviceKey(device) {
+  return deviceIdOf(device).trim().toUpperCase();
+}
+
+function upsertByDeviceId(records, record, merge = true) {
+  const key = deviceKey(record);
+  if (!key) return records;
+  const existing = records.find((item) => deviceKey(item) === key);
+  const updated = existing && merge ? { ...existing, ...record } : record;
+  return [updated, ...records.filter((item) => deviceKey(item) !== key)];
 }
 
 function deviceTypeOf(device) {
@@ -151,6 +164,8 @@ export default function TelemetryPanel({ onOpenDevices }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [telemetryError, setTelemetryError] = useState('');
+  const [socketStatus, setSocketStatus] = useState('connecting');
+  const [socketError, setSocketError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
 
@@ -161,10 +176,10 @@ export default function TelemetryPanel({ onOpenDevices }) {
       return {
         ...device,
         latestTelemetry: latest,
-        lastMetrics: device.lastMetrics || latest?.metrics,
-        lastValue: device.lastValue ?? latest?.lastValue,
+        lastMetrics: latest?.metrics || device.lastMetrics,
+        lastValue: latest?.lastValue ?? latest?.value ?? device.lastValue,
         status: latest?.status || device.status,
-        lastSeen: device.lastSeen || latest?.lastSeen || latest?.lastTimestamp || latest?.timestamp || latest?.receivedAt,
+        lastSeen: latest?.lastSeen || latest?.lastTimestamp || latest?.timestamp || latest?.receivedAt || device.lastSeen,
       };
     });
   }, [devices, latestTelemetry]);
@@ -199,6 +214,34 @@ export default function TelemetryPanel({ onOpenDevices }) {
     return () => controller.abort();
   }, [reloadKey]);
 
+  useEffect(() => connectTelemetrySocket({
+    onStatus: (status) => {
+      setSocketStatus(status);
+      if (status === 'connected') setSocketError('');
+    },
+    onError: setSocketError,
+    onPacket: (packet) => {
+      if (packet.event === 'telemetry' && packet.data && typeof packet.data === 'object' && !Array.isArray(packet.data)) {
+        const record = packet.data;
+        if (!deviceKey(record)) return;
+        setLatestTelemetry((current) => upsertByDeviceId(current, record, false).slice(0, 100));
+        setTelemetryError('');
+        return;
+      }
+
+      if (packet.event === 'device:status' && packet.data && typeof packet.data === 'object' && !Array.isArray(packet.data)) {
+        setDevices((current) => upsertByDeviceId(current, packet.data));
+        return;
+      }
+
+      if (packet.event === 'device:deleted' && packet.data && typeof packet.data === 'object') {
+        const deletedKey = deviceKey(packet.data);
+        setDevices((current) => current.filter((device) => deviceKey(device) !== deletedKey));
+        setLatestTelemetry((current) => current.filter((record) => deviceKey(record) !== deletedKey));
+      }
+    },
+  }), []);
+
   useEffect(() => {
     setSelectedDeviceId((current) => (
       current && devicesWithLatest.some((device) => deviceIdOf(device) === current)
@@ -215,7 +258,9 @@ export default function TelemetryPanel({ onOpenDevices }) {
         <div>
           <div className="panel-title-row">
             <h2 id="telemetry-panel-heading">Live telemetry</h2>
-            <span className="telemetry-api-badge"><i aria-hidden="true" /> API</span>
+            <span className={`telemetry-api-badge telemetry-live-${socketStatus}`} aria-live="polite" title="Real-time telemetry connection">
+              <i aria-hidden="true" />{socketStatus === 'connected' ? 'Live' : socketStatus === 'connecting' ? 'Connecting' : 'Reconnecting'}
+            </span>
           </div>
           <p>{loading ? 'Loading device readings…' : `${devicesWithLatest.length} ${devicesWithLatest.length === 1 ? 'device' : 'devices'} · latest reported values`}</p>
         </div>
@@ -252,12 +297,14 @@ export default function TelemetryPanel({ onOpenDevices }) {
             ))}
           </div>
           {telemetryError && <p className="telemetry-panel-warning" role="status">Latest sensor values could not be refreshed: {telemetryError}</p>}
+          {(socketStatus !== 'connected' || socketError) && <p className="telemetry-panel-warning" role="status">{socketStatus === 'connected' ? 'The live stream reported an error.' : 'Live updates are reconnecting; showing the latest API data.'}{socketError ? ` ${socketError}` : ''}</p>}
           <TelemetryHistory
             deviceId={selectedDeviceId}
             deviceName={selectedDevice?.name || selectedDeviceId}
             unit={selectedDevice?.unit || selectedDevice?.latestTelemetry?.unit || ''}
+            liveRecord={selectedDevice?.latestTelemetry}
           />
-          <p className="telemetry-panel-footnote">Current values and recent history are loaded from the NexusFlow telemetry API.</p>
+          <p className="telemetry-panel-footnote">Current values load from the NexusFlow API and update in real time when the stream is connected.</p>
         </>
       ) : (
         <div className="telemetry-state telemetry-empty">

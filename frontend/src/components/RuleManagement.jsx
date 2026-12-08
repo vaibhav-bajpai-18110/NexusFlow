@@ -29,14 +29,25 @@ function deviceIdFromRule(rule) {
 }
 
 function readableCondition(condition) {
-  return conditions.find((item) => item.value === condition)?.label || condition || '—';
+  const operator = typeof condition === 'object' && condition !== null
+    ? condition.operator
+    : condition;
+  const operatorLabels = {
+    '>': 'Greater than (>)',
+    '>=': 'Greater than or equal (≥)',
+    '<': 'Less than (<)',
+    '<=': 'Less than or equal (≤)',
+    '==': 'Equal to (=)',
+    '!=': 'Not equal to (≠)',
+  };
+  return conditions.find((item) => item.value === operator)?.label || operatorLabels[operator] || operator || '—';
 }
 
 function RuleCard({ rule, device }) {
   const name = rule.name || rule.ruleName || 'Unnamed rule';
   const deviceId = deviceIdFromRule(rule);
   const condition = rule.condition || rule.operator;
-  const threshold = rule.threshold ?? rule.value ?? '—';
+  const threshold = rule.threshold ?? rule.condition?.threshold ?? rule.value ?? '—';
   const active = rule.enabled ?? rule.isActive ?? rule.active;
 
   return (

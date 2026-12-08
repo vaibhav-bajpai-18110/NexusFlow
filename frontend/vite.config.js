@@ -12,6 +12,11 @@ export default defineConfig(({ mode }) => {
           target: env.NEXUSFLOW_BACKEND_URL || 'http://localhost:5000',
           changeOrigin: true,
         },
+        '/ws': {
+          target: env.NEXUSFLOW_BACKEND_URL || 'http://localhost:5000',
+          changeOrigin: true,
+          ws: true,
+        },
       },
     },
   };

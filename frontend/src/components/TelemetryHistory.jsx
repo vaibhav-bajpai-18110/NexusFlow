@@ -28,8 +28,20 @@ function timeLabel(value) {
   return Number.isNaN(date.getTime()) ? (typeof value === 'string' ? value : 'Unknown time') : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export default function TelemetryHistory({ deviceId, deviceName, unit = '' }) {
+function recordKey(record) {
+  const timestamp = record?.timestamp || record?.receivedAt || record?.ingestedAt;
+  return timestamp ? `${String(record?.deviceId || '').toUpperCase()}:${timestamp}` : '';
+}
+
+function recordTime(record) {
+  const timestamp = record?.timestamp || record?.receivedAt || record?.ingestedAt;
+  const time = timestamp ? new Date(timestamp).getTime() : 0;
+  return Number.isFinite(time) ? time : 0;
+}
+
+export default function TelemetryHistory({ deviceId, deviceName, unit = '', liveRecord }) {
   const [history, setHistory] = useState([]);
+  const [liveHistory, setLiveHistory] = useState([]);
   const [loading, setLoading] = useState(Boolean(deviceId));
   const [error, setError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
@@ -60,15 +72,40 @@ export default function TelemetryHistory({ deviceId, deviceName, unit = '' }) {
     return () => controller.abort();
   }, [deviceId, retryKey]);
 
-  const metrics = useMemo(() => [...new Set(history.flatMap((record) => metricValues(record).map(([metric]) => metric)))], [history]);
+  useEffect(() => {
+    setLiveHistory([]);
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (!deviceId || !liveRecord || String(liveRecord.deviceId || '').toUpperCase() !== String(deviceId).toUpperCase()) return;
+    const key = recordKey(liveRecord);
+    setLiveHistory((current) => [
+      liveRecord,
+      ...current.filter((record) => !key || recordKey(record) !== key),
+    ].slice(0, 40));
+  }, [deviceId, liveRecord]);
+
+  const chartHistory = useMemo(() => {
+    const seen = new Set();
+    const combined = [];
+    for (const record of [...liveHistory, ...history]) {
+      const key = recordKey(record);
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      combined.push(record);
+    }
+    return combined.sort((left, right) => recordTime(right) - recordTime(left)).slice(0, 40);
+  }, [history, liveHistory]);
+
+  const metrics = useMemo(() => [...new Set(chartHistory.flatMap((record) => metricValues(record).map(([metric]) => metric)))], [chartHistory]);
   const activeMetric = metrics.includes(selectedMetric) ? selectedMetric : metrics[0] || '';
   const activeUnit = metrics.length === 1 ? unit : '';
-  const chartData = useMemo(() => history.slice().reverse().flatMap((record, index) => {
+  const chartData = useMemo(() => chartHistory.slice().reverse().flatMap((record, index) => {
     const value = metricValues(record).find(([metric]) => metric === activeMetric)?.[1];
     const numericValue = Number(value);
     if (!Number.isFinite(numericValue)) return [];
     return [{ time: timeLabel(record.timestamp || record.receivedAt), id: record.timestamp || record.receivedAt || index, value: numericValue }];
-  }), [history, activeMetric]);
+  }), [chartHistory, activeMetric]);
   const chartPoints = useMemo(() => {
     if (!chartData.length) return [];
     const values = chartData.map((point) => point.value);
@@ -116,7 +153,7 @@ export default function TelemetryHistory({ deviceId, deviceName, unit = '' }) {
           <strong>Reading history is unavailable</strong><p>{error}</p>
           <button className="button button-secondary" type="button" onClick={() => setRetryKey((current) => current + 1)}>Try again</button>
         </div>
-      ) : !history.length ? (
+      ) : !chartHistory.length ? (
         <div className="telemetry-history-state telemetry-history-empty">
           <strong>{deviceId ? 'No readings recorded yet' : 'Select a device'}</strong>
           <p>{deviceId ? 'New telemetry will appear here after the device sends a reading.' : 'Choose a device card above to load its recent readings.'}</p>

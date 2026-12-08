@@ -24,6 +24,7 @@ import DeviceList from './components/DeviceList.jsx';
 import TelemetryPanel from './components/TelemetryPanel.jsx';
 import RuleManagement from './components/RuleManagement.jsx';
 import { fetchDevice, fetchDevices, registerDevice } from './services/deviceApi.js';
+import { createRule, fetchRules } from './services/ruleApi.js';
 
 const pageCopy = {
   Devices: {
@@ -327,6 +328,10 @@ function RulesPage() {
   const [devicesLoading, setDevicesLoading] = useState(true);
   const [devicesError, setDevicesError] = useState('');
   const [devicesRetry, setDevicesRetry] = useState(0);
+  const [rules, setRules] = useState([]);
+  const [rulesLoading, setRulesLoading] = useState(true);
+  const [rulesError, setRulesError] = useState('');
+  const [rulesRetry, setRulesRetry] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -347,14 +352,48 @@ function RulesPage() {
     return () => controller.abort();
   }, [devicesRetry]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setRulesLoading(true);
+    setRulesError('');
+
+    fetchRules({ signal: controller.signal })
+      .then(setRules)
+      .catch((error) => {
+        if (error.name === 'AbortError') return;
+        setRules([]);
+        setRulesError(error.message || 'Rules could not be loaded.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRulesLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [rulesRetry]);
+
+  const handleCreateRule = async (rule) => {
+    const created = await createRule(rule);
+    setRules((currentRules) => [
+      created,
+      ...currentRules.filter((currentRule) => (currentRule.ruleId || currentRule._id || currentRule.id) !== (created.ruleId || created._id || created.id)),
+    ]);
+    setRulesError('');
+    setRulesRetry((current) => current + 1);
+    return created;
+  };
+
   return (
     <RuleManagement
       devices={devices}
       devicesLoading={devicesLoading}
       devicesError={devicesError}
       onRetryDevices={() => setDevicesRetry((current) => current + 1)}
-      rules={[]}
-      rulesApiAvailable={false}
+      rules={rules}
+      rulesLoading={rulesLoading}
+      rulesError={rulesError}
+      onRetryRules={() => setRulesRetry((current) => current + 1)}
+      onCreateRule={handleCreateRule}
+      rulesApiAvailable
     />
   );
 }
