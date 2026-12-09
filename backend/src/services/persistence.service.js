@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import Device from '../models/Device.js';
 import Rule from '../models/Rule.js';
 import Telemetry from '../models/Telemetry.js';
+import { AppError } from '../utils/AppError.js';
 import { deviceService } from './device.service.js';
 import { ruleService } from './rule.service.js';
 import { telemetryService } from './telemetry.service.js';
@@ -520,15 +521,20 @@ export async function saveDevice(deviceData) {
   const normalizedId = rawId ? rawId.toString().toUpperCase().trim() : '';
 
   if (!normalizedId) {
-    throw new Error('deviceId is required');
+    throw new AppError('deviceId is required', 400, [
+      { field: 'deviceId', message: 'deviceId is required' },
+    ]);
   }
 
   if (isDatabaseConnected()) {
     const existing = await Device.findOne({ deviceId: normalizedId }).lean();
     if (existing) {
-      const err = new Error(`Device with ID "${normalizedId}" already exists`);
-      err.statusCode = 409;
-      throw err;
+      throw new AppError(`Device with ID "${normalizedId}" already exists`, 409, [
+        {
+          field: 'deviceId',
+          message: `Device ID "${normalizedId}" is already registered`,
+        },
+      ]);
     }
 
     const type =

@@ -48,6 +48,12 @@ export function errorHandler(err, req, res, next) {
     const duplicatedField = Object.keys(err.keyValue || {})[0] || 'field';
     const duplicatedValue = err.keyValue ? err.keyValue[duplicatedField] : '';
     message = `Duplicate value '${duplicatedValue}' for field '${duplicatedField}'. Must be unique.`;
+    details = [
+      {
+        field: duplicatedField,
+        message: `${duplicatedField} "${duplicatedValue}" is already registered`,
+      },
+    ];
   }
 
   // 4. Handle Mongoose Schema Validation error
@@ -70,12 +76,15 @@ export function errorHandler(err, req, res, next) {
   // 6. Handle MongoDB connectivity / timeout errors
   if (
     err.name === 'MongoNetworkError' ||
+    err.name === 'MongoNetworkTimeoutError' ||
     err.name === 'MongoServerSelectionError' ||
     err.name === 'MongooseServerSelectionError' ||
-    err.name === 'MongoTimeoutError'
+    err.name === 'MongoTimeoutError' ||
+    (err.name === 'MongooseError' && /buffering timed out|not connected/i.test(err.message || ''))
   ) {
     statusCode = 503;
     message = 'Database service temporarily unavailable';
+    details = undefined;
   }
 
   if (statusCode >= 500 && !env.isTest) {

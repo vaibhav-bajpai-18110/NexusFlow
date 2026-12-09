@@ -144,7 +144,12 @@ class DeviceService extends EventEmitter {
     }
 
     if (this.devices.has(normalizedId)) {
-      throw new AppError(`Device with ID "${normalizedId}" already exists`, 409);
+      throw new AppError(`Device with ID "${normalizedId}" already exists`, 409, [
+        {
+          field: 'deviceId',
+          message: `Device ID "${normalizedId}" is already registered`,
+        },
+      ]);
     }
 
     const type =

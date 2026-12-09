@@ -297,3 +297,50 @@ export function validateDeviceIdParam(req, _res, next) {
 
   return next();
 }
+
+const ALLOWED_QUERY_STATUSES = new Set(['online', 'offline', 'maintenance', 'unknown']);
+
+/**
+ * Validates optional query filters on GET /api/devices.
+ */
+export function validateDeviceQuery(req, _res, next) {
+  const { status, type, search, q } = req.query;
+  const errors = [];
+
+  if (status !== undefined && status !== '') {
+    if (
+      typeof status !== 'string' ||
+      !ALLOWED_QUERY_STATUSES.has(status.toLowerCase().trim())
+    ) {
+      errors.push({
+        field: 'status',
+        message: `status must be one of: ${Array.from(ALLOWED_QUERY_STATUSES).join(', ')}`,
+      });
+    }
+  }
+
+  if (type !== undefined && type !== '') {
+    if (typeof type !== 'string' || type.trim().length > 50) {
+      errors.push({
+        field: 'type',
+        message: 'type must be a string up to 50 characters',
+      });
+    }
+  }
+
+  const rawSearch = search ?? q;
+  if (rawSearch !== undefined && rawSearch !== '') {
+    if (typeof rawSearch !== 'string' || rawSearch.length > 100) {
+      errors.push({
+        field: search !== undefined ? 'search' : 'q',
+        message: 'search query must be a string up to 100 characters',
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    return next(new AppError('Invalid query parameters for device listing', 400, errors));
+  }
+
+  return next();
+}

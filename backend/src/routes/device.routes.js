@@ -10,6 +10,7 @@ import {
 import {
   validateCreateDevice,
   validateDeviceIdParam,
+  validateDeviceQuery,
   validateUpdateDevice,
 } from '../middleware/validateDevice.js';
 
@@ -19,7 +20,7 @@ const router = Router();
 router.get('/stats', getDeviceStats);
 
 // Device CRUD routes
-router.get('/', getDevices);
+router.get('/', validateDeviceQuery, getDevices);
 router.get('/:id', validateDeviceIdParam, getDevice);
 router.post('/', validateCreateDevice, createDevice);
 router.put('/:id', validateDeviceIdParam, validateUpdateDevice, updateDevice);

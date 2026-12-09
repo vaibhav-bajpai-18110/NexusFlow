@@ -370,3 +370,95 @@ export function validateUpdateRule(req, _res, next) {
 
   return next();
 }
+
+const RULE_ID_REGEX = /^[a-zA-Z0-9_-]{2,50}$/;
+
+/**
+ * Validates route parameter :id for rule endpoints.
+ */
+export function validateRuleIdParam(req, _res, next) {
+  const rawId = req.params.id;
+  if (!rawId || typeof rawId !== 'string') {
+    return next(
+      new AppError('Rule ID parameter is required', 400, [
+        { field: 'id', message: 'Rule ID parameter must be a non-empty string' },
+      ])
+    );
+  }
+
+  const trimmed = rawId.trim();
+  if (!RULE_ID_REGEX.test(trimmed)) {
+    return next(
+      new AppError('Rule ID parameter is invalid', 400, [
+        {
+          field: 'id',
+          message:
+            'Rule ID must be 2-50 characters and contain only letters, numbers, hyphens (-), and underscores (_)',
+        },
+      ])
+    );
+  }
+
+  return next();
+}
+
+/**
+ * Validates optional query filters on GET /api/rules.
+ */
+export function validateRuleQuery(req, _res, next) {
+  const { status, severity, enabled, deviceId } = req.query;
+  const errors = [];
+
+  if (status !== undefined && status !== '') {
+    if (
+      typeof status !== 'string' ||
+      !ALLOWED_STATUSES.has(status.toLowerCase().trim())
+    ) {
+      errors.push({
+        field: 'status',
+        message: `status must be one of: ${Array.from(ALLOWED_STATUSES).join(', ')}`,
+      });
+    }
+  }
+
+  if (severity !== undefined && severity !== '') {
+    if (
+      typeof severity !== 'string' ||
+      !ALLOWED_SEVERITIES.has(severity.toLowerCase().trim())
+    ) {
+      errors.push({
+        field: 'severity',
+        message: `severity must be one of: ${Array.from(ALLOWED_SEVERITIES).join(', ')}`,
+      });
+    }
+  }
+
+  if (enabled !== undefined && enabled !== '') {
+    const normalizedEnabled = String(enabled).toLowerCase().trim();
+    if (normalizedEnabled !== 'true' && normalizedEnabled !== 'false') {
+      errors.push({
+        field: 'enabled',
+        message: "enabled must be 'true' or 'false'",
+      });
+    }
+  }
+
+  if (deviceId !== undefined && deviceId !== '') {
+    if (
+      typeof deviceId !== 'string' ||
+      (deviceId.trim() !== '*' && !/^[a-zA-Z0-9_-]{2,50}$/.test(deviceId.trim()))
+    ) {
+      errors.push({
+        field: 'deviceId',
+        message:
+          "deviceId must be '*' or 2-50 alphanumeric characters, hyphens (-), or underscores (_)",
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    return next(new AppError('Invalid query parameters for rule listing', 400, errors));
+  }
+
+  return next();
+}

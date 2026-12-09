@@ -3,6 +3,11 @@ import { AppError } from '../utils/AppError.js';
 
 const ALLOWED_SEVERITIES = new Set(['critical', 'warning', 'info']);
 const ALLOWED_ACTION_TYPES = new Set(['alert', 'notification', 'webhook']);
+const ALERT_ID_REGEX = /^[a-zA-Z0-9_-]{2,80}$/;
+
+function validateAlertIdParamValue(alertId) {
+  return typeof alertId === 'string' && ALERT_ID_REGEX.test(alertId.trim());
+}
 
 /**
  * Retrieves recorded alerts with optional filtering.
@@ -21,6 +26,17 @@ export function getAlerts(req, res, next) {
           },
         ])
       );
+    }
+
+    if (acknowledged !== undefined && acknowledged !== '') {
+      const normalizedAck = String(acknowledged).toLowerCase().trim();
+      if (normalizedAck !== 'true' && normalizedAck !== 'false') {
+        return next(
+          new AppError('Invalid acknowledged query parameter', 400, [
+            { field: 'acknowledged', message: "acknowledged must be 'true' or 'false'" },
+          ])
+        );
+      }
     }
 
     if (limit !== undefined && limit !== '') {
@@ -77,6 +93,18 @@ export function getAlertStats(_req, res, next) {
 export function getAlertById(req, res, next) {
   try {
     const { alertId } = req.params;
+    if (!validateAlertIdParamValue(alertId)) {
+      return next(
+        new AppError('Invalid alertId parameter', 400, [
+          {
+            field: 'alertId',
+            message:
+              'alertId must be 2-80 characters and contain only letters, numbers, hyphens (-), and underscores (_)',
+          },
+        ])
+      );
+    }
+
     const alert = ruleEvaluationService.getAlertById(alertId);
 
     if (!alert) {
@@ -216,6 +244,18 @@ export function generateAlert(req, res, next) {
 export function acknowledgeAlert(req, res, next) {
   try {
     const { alertId } = req.params;
+    if (!validateAlertIdParamValue(alertId)) {
+      return next(
+        new AppError('Invalid alertId parameter', 400, [
+          {
+            field: 'alertId',
+            message:
+              'alertId must be 2-80 characters and contain only letters, numbers, hyphens (-), and underscores (_)',
+          },
+        ])
+      );
+    }
+
     const updated = ruleEvaluationService.acknowledgeAlert(alertId);
 
     if (!updated) {
