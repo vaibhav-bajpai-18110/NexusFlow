@@ -1,4 +1,5 @@
 import { validateRuleCondition } from '../middleware/validateRule.js';
+import { getAlerts } from './alert.controller.js';
 import {
   deleteRuleFromDB,
   getRuleByIdFromDB,
@@ -163,7 +164,14 @@ export async function testRule(req, res, next) {
     );
   }
 
-  const telemetryData = req.body.telemetry || req.body.data || req.body;
+  const telemetryData = req.body?.telemetry ?? req.body?.data ?? req.body;
+  if (!telemetryData || typeof telemetryData !== 'object' || Array.isArray(telemetryData)) {
+    return next(
+      new AppError('Telemetry sample object is required for rule testing', 400, [
+        { field: 'telemetry', message: 'Provide a valid telemetry JSON object' },
+      ])
+    );
+  }
   const result = ruleService.evaluateRule(rule, telemetryData);
 
   return res.status(200).json({
@@ -181,25 +189,11 @@ export async function testRule(req, res, next) {
 
 /**
  * Retrieve recent alerts emitted by the rule evaluation engine.
+ * Delegates to getAlerts for consistent query validation and error handling.
  * GET /api/rules/alerts
  */
-export function getRuleAlerts(req, res) {
-  const { deviceId, ruleId, severity, acknowledged, limit } = req.query;
-  const alerts = ruleEvaluationService.getAlerts({
-    deviceId,
-    ruleId,
-    severity,
-    acknowledged,
-    limit,
-  });
-
-  return res.status(200).json({
-    success: true,
-    status: 'ok',
-    count: alerts.length,
-    data: alerts,
-    stats: ruleEvaluationService.getStats(),
-  });
+export function getRuleAlerts(req, res, next) {
+  return getAlerts(req, res, next);
 }
 
 /**

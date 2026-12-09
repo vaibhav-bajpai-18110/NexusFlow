@@ -95,7 +95,8 @@ export async function getTelemetry(req, res, next) {
 export async function getLatestTelemetry(req, res, next) {
   try {
     const rawDeviceId = req.params.deviceId || req.query.deviceId;
-    const deviceId = rawDeviceId ? rawDeviceId.trim().toUpperCase() : null;
+    const deviceId =
+      req.normalizedDeviceId || (rawDeviceId ? rawDeviceId.trim().toUpperCase() : null);
 
     if (deviceId) {
       const device = await getDeviceById(deviceId);

@@ -69,8 +69,12 @@ export function toTelemetryDocument(record) {
         ? Number(metrics[primaryMetric])
         : null;
 
+  const normalizedDeviceId = record.deviceId
+    ? String(record.deviceId).trim().toUpperCase()
+    : record.deviceId;
+
   return {
-    deviceId: record.deviceId,
+    deviceId: normalizedDeviceId,
     sensorId: record.sensorId || null,
     timestamp: new Date(record.timestamp || Date.now()),
     metric: primaryMetric,
